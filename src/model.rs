@@ -1,0 +1,164 @@
+use std::collections::HashSet;
+use bonsaidb::core::schema::Collection;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize, Collection)]
+#[collection(name = "tags")]
+pub struct TagDoc {
+    pub id: Uuid,
+    pub name: String,
+    pub prefix: Vec<Uuid>, // ordered parent tag IDs forming the path
+    #[serde(default)]
+    pub order: u32,        // lower = lower priority; last (highest) wins
+    #[serde(default)]
+    pub bg_color: Option<[u8; 3]>,
+    #[serde(default)]
+    pub text_color: Option<[u8; 3]>,
+}
+
+impl TagDoc {
+    pub fn full_name(&self, all_tags: &[TagDoc]) -> String {
+        let mut parts: Vec<&str> = self
+            .prefix
+            .iter()
+            .filter_map(|pid| all_tags.iter().find(|t| &t.id == pid))
+            .map(|t| t.name.as_str())
+            .collect();
+        parts.push(&self.name);
+        parts.join("::")
+    }
+}
+
+// Embedded in every Event and Connection — not a separate collection.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InfoPart {
+    pub id: Uuid,
+    pub name: String,
+    pub tags: HashSet<Uuid>,
+    pub description: String, // markdown
+}
+
+impl InfoPart {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            tags: HashSet::new(),
+            description: String::new(),
+        }
+    }
+}
+
+/// before: IDs of events this event must come BEFORE (this → before_id)
+/// after:  IDs of events that must come BEFORE this event (after_id → this)
+/// time:   optional absolute timestamp; displayed in canvas, does not override DAG order yet
+#[derive(Debug, Clone, Serialize, Deserialize, Collection)]
+#[collection(name = "events")]
+pub struct EventDoc {
+    pub info: InfoPart,
+    #[serde(default)]
+    pub time: Option<chrono::DateTime<chrono::Utc>>,
+    pub before: HashSet<Uuid>,
+    pub after: HashSet<Uuid>,
+    #[serde(default)]
+    pub sources: HashSet<Uuid>,
+}
+
+impl EventDoc {
+    pub fn new(name: impl Into<String>, source_id: Uuid) -> Self {
+        Self {
+            info: InfoPart::new(name),
+            time: None,
+            before: HashSet::new(),
+            after: HashSet::new(),
+            sources: HashSet::from([source_id]),
+        }
+    }
+
+    pub fn is_unplaced(&self) -> bool {
+        self.before.is_empty() && self.after.is_empty()
+    }
+}
+
+fn default_conn_color() -> [u8; 3] { [100, 180, 255] }
+
+/// Dynamic connection type — user defines these in the DB.
+#[derive(Debug, Clone, Serialize, Deserialize, Collection)]
+#[collection(name = "connection-types")]
+pub struct ConnectionTypeDoc {
+    pub id: Uuid,
+    pub name: String,
+    #[serde(default = "default_conn_color")]
+    pub color: [u8; 3],
+}
+
+impl ConnectionTypeDoc {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self { id: Uuid::new_v4(), name: name.into(), color: default_conn_color() }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Collection)]
+#[collection(name = "connections")]
+pub struct ConnectionDoc {
+    pub info: InfoPart,
+    pub events: HashSet<Uuid>,
+    pub connection_type: Uuid,
+}
+
+impl ConnectionDoc {
+    pub fn new(name: impl Into<String>, connection_type: Uuid) -> Self {
+        Self { info: InfoPart::new(name), events: HashSet::new(), connection_type }
+    }
+}
+
+/// Source — represents a data origin (local editing, RSS, etc.).
+/// update_fn is not serialized; concrete sources implement it in code.
+#[derive(Debug, Clone, Serialize, Deserialize, Collection)]
+#[collection(name = "sources")]
+pub struct SourceDoc {
+    pub id: Uuid,
+    pub name: String,
+    pub last_synced: Option<DateTime<Utc>>,
+    pub default_folder: Option<String>,
+}
+
+impl SourceDoc {
+    pub fn local() -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            name: "Local".into(),
+            last_synced: None,
+            default_folder: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FilterState {
+    pub tag_query: String,
+    pub name_query: String,
+    pub desc_query: String,
+    pub show_events: bool,
+    pub show_connections: bool,
+    #[serde(default)]
+    pub source_ids: HashSet<Uuid>, // empty = all sources
+    #[serde(default)]
+    pub partial_conn_match: bool,  // show connection if ≥2 member events pass filter
+}
+
+impl FilterState {
+    pub fn show_all() -> Self {
+        Self { show_events: true, show_connections: true, ..Default::default() }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Collection)]
+#[collection(name = "saved-views")]
+pub struct SavedViewDoc {
+    pub id: Uuid,
+    pub name: String,
+    pub filter: FilterState,
+}
