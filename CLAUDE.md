@@ -56,7 +56,7 @@ Click a node in the canvas or navbar → `app.selected` → right panel renders 
 All collections use default `u64` primary keys. Cross-references use `Uuid` stored as document fields (no secondary index — lookups scan in memory, fine for personal use). `StorageConfiguration::new(path)` requires `use bonsaidb::local::config::Builder` in scope. `all().query()` returns `Vec<CollectionDocument<T>>`; access data via `.contents`.
 
 V pick věcech chci našeptávání podle textu (pokud nejde najít, obravit pozadí červeně)                   
-U tagů chci našeptávání a enter jako potvrzení pro přidání 
+U tagů chci našeptávání a /reenter jako potvrzení pro přidání 
 
 
 add unit tests 

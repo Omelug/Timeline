@@ -1,9 +1,9 @@
 use regex::RegexBuilder;
+use uuid::Uuid;
 
 use crate::model::{ConnectionDoc, EventDoc, FilterState, TagDoc};
 
-/// Match text against a query that may be a POSIX/Perl-style regex.
-/// Falls back to case-insensitive substring if the regex is invalid.
+/// Regex match, case-insensitive. Falls back to substring on invalid pattern.
 fn text_matches(text: &str, query: &str) -> bool {
     if query.is_empty() { return true; }
     RegexBuilder::new(query)
@@ -13,74 +13,129 @@ fn text_matches(text: &str, query: &str) -> bool {
         .unwrap_or_else(|_| text.to_lowercase().contains(&query.to_lowercase()))
 }
 
-/// Matches a tag's full path (e.g. "colors::red") against a query string.
-///
-/// Supported syntax:
-///   "red"              — any tag whose last segment is "red"
-///   "colors::red"      — exact full path
-///   "colors::"         — any tag prefixed with "colors::"
-///   "colors::(red|blue)" — colors::red or colors::blue
-///   "red|blue"         — any tag whose last segment is red or blue
-pub fn tag_matches(full_name: &str, query: &str) -> bool {
-    if query.is_empty() {
-        return true;
-    }
-
-    if let Some((prefix, rest)) = query.split_once("::") {
-        let expected = format!("{prefix}::");
-        if !full_name.starts_with(&expected) {
-            return false;
-        }
-        if rest.is_empty() {
-            return true; // prefix-only match
-        }
-        let suffix = &full_name[expected.len()..];
-        let inner =
-            rest.strip_prefix('(').and_then(|s| s.strip_suffix(')')).unwrap_or(rest);
-        return inner.split('|').any(|alt| suffix == alt);
-    }
-
-    // No prefix: match last segment or full name against alternatives.
-    let inner = query.strip_prefix('(').and_then(|s| s.strip_suffix(')')).unwrap_or(query);
-    let last_seg = full_name.rsplit("::").next().unwrap_or(full_name);
-    inner.split('|').any(|alt| full_name == alt || last_seg == alt)
-}
-
-fn has_tag(mut tag_ids: impl Iterator<Item = uuid::Uuid>, all_tags: &[TagDoc], query: &str) -> bool {
-    tag_ids.any(|tid| {
-        all_tags
-            .iter()
-            .find(|t| t.id == tid)
-            .map(|t| tag_matches(&t.full_name(all_tags), query))
-            .unwrap_or(false)
-    })
+/// Space-joined full names of all tags on an item, e.g. "A::B A::C".
+/// The tag query is matched as a regex against this string.
+fn build_tag_string(tag_ids: impl Iterator<Item = Uuid>, all_tags: &[TagDoc]) -> String {
+    tag_ids
+        .filter_map(|tid| all_tags.iter().find(|t| t.id == tid))
+        .map(|t| t.full_name(all_tags))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub fn event_visible(e: &EventDoc, all_tags: &[TagDoc], f: &FilterState) -> bool {
-    if !f.show_events {
-        return false;
-    }
-    if !f.source_ids.is_empty() && e.sources.is_disjoint(&f.source_ids) {
-        return false;
-    }
+    if !f.show_events { return false; }
+    if !f.source_ids.is_empty() && e.sources.is_disjoint(&f.source_ids) { return false; }
     if !text_matches(&e.info.name, &f.name_query) { return false; }
     if !text_matches(&e.info.description, &f.desc_query) { return false; }
-    if !f.tag_query.is_empty() && !has_tag(e.info.tags.iter().copied(), all_tags, &f.tag_query)
-    {
-        return false;
+    if !f.tag_query.is_empty() {
+        let s = build_tag_string(e.info.tags.iter().copied(), all_tags);
+        if !text_matches(&s, &f.tag_query) { return false; }
     }
     true
 }
 
 pub fn connection_visible(c: &ConnectionDoc, all_tags: &[TagDoc], f: &FilterState) -> bool {
-    if !f.show_connections {
-        return false;
-    }
+    if !f.show_connections { return false; }
     if !text_matches(&c.info.name, &f.name_query) { return false; }
     if !text_matches(&c.info.description, &f.desc_query) { return false; }
-    if !f.tag_query.is_empty() && !has_tag(c.info.tags.iter().copied(), all_tags, &f.tag_query)
-    {
-        return false;
+    if !f.tag_query.is_empty() {
+        let s = build_tag_string(c.info.tags.iter().copied(), all_tags);
+        if !text_matches(&s, &f.tag_query) { return false; }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+    use crate::model::InfoPart;
+
+    fn tag(id: Uuid, name: &str, prefix: Vec<Uuid>) -> TagDoc {
+        TagDoc { id, name: name.to_string(), prefix, order: 0, bg_color: None, text_color: None }
+    }
+
+    fn ev_with_tags(tags: HashSet<Uuid>) -> EventDoc {
+        EventDoc {
+            info: InfoPart { id: Uuid::new_v4(), name: String::new(), tags, description: String::new() },
+            time: None,
+            before: HashSet::new(),
+            after: HashSet::new(),
+            sources: HashSet::new(),
+        }
+    }
+
+    fn tf(tag_query: &str) -> FilterState {
+        FilterState { tag_query: tag_query.to_string(), show_events: true, show_connections: true, ..Default::default() }
+    }
+
+    // Tag tree: A (root), A::B, A::C
+    fn abc() -> (Uuid, Uuid, Uuid, Vec<TagDoc>) {
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        let c = Uuid::new_v4();
+        (a, b, c, vec![tag(a, "A", vec![]), tag(b, "B", vec![a]), tag(c, "C", vec![a])])
+    }
+
+    #[test]
+    fn event_with_ab_and_ac_matches_various_queries() {
+        let (_, b, c, tags) = abc();
+        let e = ev_with_tags(HashSet::from([b, c]));
+
+        let should_match = ["A", "A::", "A::B", "A::C", "A::[BC]", "A::(B|C)", "A::(.*)"];
+        for q in &should_match {
+            assert!(event_visible(&e, &tags, &tf(q)), "expected match for {q:?}");
+        }
+
+        let should_miss = ["A::D", "^X$", "Z::B", "B::A"];
+        for q in &should_miss {
+            assert!(!event_visible(&e, &tags, &tf(q)), "expected no match for {q:?}");
+        }
+    }
+
+    #[test]
+    fn bare_parent_name_matches_child_tag() {
+        let (_, b, _, tags) = abc();
+        let e = ev_with_tags(HashSet::from([b])); // only A::B
+        assert!(event_visible(&e, &tags, &tf("A")));    // "A" appears in "A::B"
+        assert!(event_visible(&e, &tags, &tf("A::")));  // prefix
+        assert!(!event_visible(&e, &tags, &tf("A::C"))); // wrong child
+    }
+
+    #[test]
+    fn empty_tag_query_matches_all() {
+        let (_, b, _, tags) = abc();
+        let e = ev_with_tags(HashSet::from([b]));
+        assert!(event_visible(&e, &tags, &tf("")));
+    }
+
+    #[test]
+    fn no_tags_does_not_match_nonempty_query() {
+        let e = ev_with_tags(HashSet::new());
+        assert!(!event_visible(&e, &[], &tf("A")));
+    }
+
+    #[test]
+    fn name_regex_case_insensitive() {
+        let mut e = ev_with_tags(HashSet::new());
+        e.info.name = "Battle of Hastings".to_string();
+        let nf = |q: &str| FilterState {
+            name_query: q.to_string(), show_events: true, show_connections: true, ..Default::default()
+        };
+        assert!(event_visible(&e, &[], &nf("hast")));
+        assert!(event_visible(&e, &[], &nf("(Battle|War)")));
+        assert!(event_visible(&e, &[], &nf("^Battle")));
+        assert!(!event_visible(&e, &[], &nf("^War")));
+    }
+
+    #[test]
+    fn build_tag_string_joins_with_space() {
+        let (_, b, c, tags) = abc();
+        let s = build_tag_string([b, c].into_iter(), &tags);
+        // order is undefined (HashSet), but both paths must appear
+        assert!(s.contains("A::B"));
+        assert!(s.contains("A::C"));
+        assert!(s.contains(' '));
+    }
 }

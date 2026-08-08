@@ -28,6 +28,19 @@ pub enum Selected {
     Connection(Uuid),
 }
 
+// ── Undo / Redo ──────────────────────────────────────────────────────────────
+
+enum UndoOp {
+    Event(EventDoc),
+    Connection(ConnectionDoc),
+    CreateEvent(Uuid),
+    CreateConnection(Uuid),
+    DeleteEvent(EventDoc),
+    DeleteConnection(ConnectionDoc),
+}
+
+const MAX_UNDO: usize = 100;
+
 struct AddEvent {
     name: String,
     description: String,
@@ -55,8 +68,8 @@ struct AddConnection {
     description: String,
     type_id: Option<Uuid>,
     event_ids: HashSet<Uuid>,
-    event_pick: Option<Uuid>,
     event_search: String,
+    ev_cursor: Option<usize>,
 }
 
 impl AddConnection {
@@ -66,7 +79,8 @@ impl AddConnection {
             description: String::new(),
             type_id: default_type,
             event_ids: HashSet::new(),
-            event_pick: None,
+            event_search: String::new(),
+            ev_cursor: None,
         }
     }
 }
@@ -102,10 +116,14 @@ pub struct App {
     edit_hour: u32,
     edit_minute: u32,
     edit_conn_type: Option<Uuid>,
-    before_pick: Option<Uuid>,
-    after_pick: Option<Uuid>,
-    conn_event_pick: Option<Uuid>,
-    event_source_pick: Option<Uuid>,
+    after_search: String,
+    after_cursor: Option<usize>,
+    before_search: String,
+    before_cursor: Option<usize>,
+    conn_event_search: String,
+    conn_ev_cursor: Option<usize>,
+    event_source_search: String,
+    ev_src_cursor: Option<usize>,
     last_selected: Option<Selected>,
 
     show_views: bool,
@@ -129,6 +147,11 @@ pub struct App {
 
     // true when the user has explicitly unchecked every source
     all_sources_unchecked: bool,
+    undo_stack: Vec<UndoOp>,
+    redo_stack: Vec<UndoOp>,
+
+    active_view_id: Option<Uuid>,
+    prev_filter: FilterState,
 }
 
 impl App {
@@ -162,10 +185,14 @@ impl App {
             edit_hour: 0,
             edit_minute: 0,
             edit_conn_type: None,
-            before_pick: None,
-            after_pick: None,
-            conn_event_pick: None,
-            event_source_pick: None,
+            after_search: String::new(),
+            after_cursor: None,
+            before_search: String::new(),
+            before_cursor: None,
+            conn_event_search: String::new(),
+            conn_ev_cursor: None,
+            event_source_search: String::new(),
+            ev_src_cursor: None,
             last_selected: None,
             show_views: false,
             new_view_name: String::new(),
@@ -183,6 +210,10 @@ impl App {
             tag_edit_use_text: false,
             tag_edit_text: [220, 220, 220],
             all_sources_unchecked: false,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            active_view_id: None,
+            prev_filter: FilterState::show_all(),
         };
         app.reload();
         app
@@ -256,6 +287,7 @@ impl App {
     fn update_event(&mut self, id: Uuid, f: impl FnOnce(&mut EventDoc)) {
         let docs = EventDoc::all(&self.db).query().unwrap_or_default();
         if let Some(mut doc) = docs.into_iter().find(|d| d.contents.info.id == id) {
+            self.push_undo(UndoOp::Event(doc.contents.clone()));
             f(&mut doc.contents);
             doc.update(&self.db).ok();
             self.reload();
@@ -265,9 +297,95 @@ impl App {
     fn update_connection(&mut self, id: Uuid, f: impl FnOnce(&mut ConnectionDoc)) {
         let docs = ConnectionDoc::all(&self.db).query().unwrap_or_default();
         if let Some(mut doc) = docs.into_iter().find(|d| d.contents.info.id == id) {
+            self.push_undo(UndoOp::Connection(doc.contents.clone()));
             f(&mut doc.contents);
             doc.update(&self.db).ok();
             self.reload();
+        }
+    }
+
+    fn push_undo(&mut self, op: UndoOp) {
+        self.redo_stack.clear();
+        self.undo_stack.push(op);
+        if self.undo_stack.len() > MAX_UNDO {
+            self.undo_stack.remove(0);
+        }
+    }
+
+    fn apply_op(&mut self, op: UndoOp) -> Option<UndoOp> {
+        match op {
+            UndoOp::Event(before) => {
+                let id = before.info.id;
+                let docs = EventDoc::all(&self.db).query().unwrap_or_default();
+                if let Some(mut doc) = docs.into_iter().find(|d| d.contents.info.id == id) {
+                    let inverse = UndoOp::Event(doc.contents.clone());
+                    doc.contents = before;
+                    doc.update(&self.db).ok();
+                    self.reload();
+                    return Some(inverse);
+                }
+                None
+            }
+            UndoOp::Connection(before) => {
+                let id = before.info.id;
+                let docs = ConnectionDoc::all(&self.db).query().unwrap_or_default();
+                if let Some(mut doc) = docs.into_iter().find(|d| d.contents.info.id == id) {
+                    let inverse = UndoOp::Connection(doc.contents.clone());
+                    doc.contents = before;
+                    doc.update(&self.db).ok();
+                    self.reload();
+                    return Some(inverse);
+                }
+                None
+            }
+            UndoOp::CreateEvent(id) => {
+                let docs = EventDoc::all(&self.db).query().unwrap_or_default();
+                if let Some(doc) = docs.into_iter().find(|d| d.contents.info.id == id) {
+                    let snapshot = doc.contents.clone();
+                    doc.delete(&self.db).ok();
+                    self.reload();
+                    return Some(UndoOp::DeleteEvent(snapshot));
+                }
+                None
+            }
+            UndoOp::CreateConnection(id) => {
+                let docs = ConnectionDoc::all(&self.db).query().unwrap_or_default();
+                if let Some(doc) = docs.into_iter().find(|d| d.contents.info.id == id) {
+                    let snapshot = doc.contents.clone();
+                    doc.delete(&self.db).ok();
+                    self.reload();
+                    return Some(UndoOp::DeleteConnection(snapshot));
+                }
+                None
+            }
+            UndoOp::DeleteEvent(doc) => {
+                let id = doc.info.id;
+                doc.push_into(&self.db).ok();
+                self.reload();
+                Some(UndoOp::CreateEvent(id))
+            }
+            UndoOp::DeleteConnection(doc) => {
+                let id = doc.info.id;
+                doc.push_into(&self.db).ok();
+                self.reload();
+                Some(UndoOp::CreateConnection(id))
+            }
+        }
+    }
+
+    fn undo(&mut self) {
+        if let Some(op) = self.undo_stack.pop() {
+            if let Some(inv) = self.apply_op(op) {
+                self.redo_stack.push(inv);
+            }
+        }
+    }
+
+    fn redo(&mut self) {
+        if let Some(op) = self.redo_stack.pop() {
+            if let Some(inv) = self.apply_op(op) {
+                self.undo_stack.push(inv);
+            }
         }
     }
 }
@@ -276,9 +394,32 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if ctx.input(|i| i.key_pressed(egui::Key::Z) && i.modifiers.ctrl && !i.modifiers.shift) {
+            self.undo();
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Z) && i.modifiers.ctrl && i.modifiers.shift) {
+            self.redo();
+        }
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(
             format!("Timeline — {}", self.project_path.display())
         ));
+
+        // Auto-save filter to active view when it changes
+        if self.filter != self.prev_filter {
+            if let Some(vid) = self.active_view_id {
+                let filter = self.filter.clone();
+                let docs = SavedViewDoc::all(&self.db).query().unwrap_or_default();
+                for mut doc in docs {
+                    if doc.contents.id == vid {
+                        doc.contents.filter = filter;
+                        doc.update(&self.db).ok();
+                        break;
+                    }
+                }
+            }
+            self.prev_filter = self.filter.clone();
+        }
+
         self.top_bar(ctx);
         match self.active_tab {
             Tab::File => {
@@ -326,8 +467,11 @@ impl App {
                     .and_then(|n| n.to_str()).unwrap_or("?");
                 ui.strong(format!("📁 {proj_name}"));
                 if ui.button("Open Project…").clicked() {
+                    let start = self.project_path.parent()
+                        .map(PathBuf::from)
+                        .unwrap_or_else(picker_start_dir);
                     if let Some(path) = rfd::FileDialog::new()
-                        .set_directory(picker_start_dir()).pick_folder()
+                        .set_directory(start).pick_folder()
                     {
                         self.open_project(path);
                     }
@@ -411,8 +555,8 @@ impl App {
             ui.add(egui::TextEdit::singleline(&mut self.filter.desc_query)
                 .hint_text("description…").desired_width(f32::INFINITY));
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.filter.show_events, "Events");
-                ui.checkbox(&mut self.filter.show_connections, "Conn.");
+                ui.toggle_value(&mut self.filter.show_events, "Events");
+                ui.toggle_value(&mut self.filter.show_connections, "Conn.");
                 if ui.selectable_label(self.filter.partial_conn_match, "partial").clicked() {
                     self.filter.partial_conn_match = !self.filter.partial_conn_match;
                 }
@@ -468,12 +612,18 @@ impl App {
                     }
                 });
                 for (id, name, is_unplaced, is_conflict, bg, tc) in &all_events {
-                    let prefix = if *is_conflict { "⚠ " } else if *is_unplaced { "○ " } else { "● " };
+                    let prefix = if *is_unplaced { "○ " } else { "● " };
                     let mut rich = egui::RichText::new(format!("{prefix}{name}"));
-                    if let Some(c) = bg { rich = rich.background_color(egui::Color32::from_rgb(c[0], c[1], c[2])); }
-                    if let Some(c) = tc { rich = rich.color(egui::Color32::from_rgb(c[0], c[1], c[2])); }
+                    if *is_conflict {
+                        rich = rich.background_color(egui::Color32::from_rgb(180, 40, 40))
+                                   .color(egui::Color32::WHITE);
+                    } else {
+                        if let Some(c) = bg { rich = rich.background_color(egui::Color32::from_rgb(c[0], c[1], c[2])); }
+                        if let Some(c) = tc { rich = rich.color(egui::Color32::from_rgb(c[0], c[1], c[2])); }
+                    }
                     let sel = self.selected == Some(Selected::Event(*id));
-                    if ui.selectable_label(sel, rich).clicked() {
+                    let r = ui.selectable_label(sel, rich);
+                    if r.clicked() || (r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
                         self.selected = Some(Selected::Event(*id));
                         self.add_event = None;
                         self.add_conn = None;
@@ -496,11 +646,49 @@ impl App {
                 for (id, name, is_sparse) in &all_conns {
                     let prefix = if *is_sparse { "⋯ " } else { "↔ " };
                     let sel = self.selected == Some(Selected::Connection(*id));
-                    if ui.selectable_label(sel, format!("{prefix}{name}")).clicked() {
+                    let r = ui.selectable_label(sel, format!("{prefix}{name}"));
+                    if r.clicked() || (r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
                         self.selected = Some(Selected::Connection(*id));
                         self.add_event = None;
                         self.add_conn = None;
                         self.show_views = false;
+                    }
+                }
+
+                // ── Arrow-key navigation (when no text input has focus) ──────
+                if !ctx.memory(|m| m.focused().is_some()) {
+                    let down = ctx.input(|i| i.key_pressed(egui::Key::ArrowDown));
+                    let up   = ctx.input(|i| i.key_pressed(egui::Key::ArrowUp));
+                    if down || up {
+                        match self.selected.clone() {
+                            Some(Selected::Event(id)) => {
+                                if let Some(pos) = all_events.iter().position(|(eid, ..)| *eid == id) {
+                                    let next = if down { (pos + 1).min(all_events.len().saturating_sub(1)) }
+                                               else   { pos.saturating_sub(1) };
+                                    if next != pos {
+                                        self.selected = Some(Selected::Event(all_events[next].0));
+                                        self.last_selected = None;
+                                    }
+                                }
+                            }
+                            Some(Selected::Connection(id)) => {
+                                if let Some(pos) = all_conns.iter().position(|(cid, ..)| *cid == id) {
+                                    let next = if down { (pos + 1).min(all_conns.len().saturating_sub(1)) }
+                                               else   { pos.saturating_sub(1) };
+                                    if next != pos {
+                                        self.selected = Some(Selected::Connection(all_conns[next].0));
+                                        self.last_selected = None;
+                                    }
+                                }
+                            }
+                            None => {
+                                if down {
+                                    if let Some((id, ..)) = all_events.first() {
+                                        self.selected = Some(Selected::Event(*id));
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             });
@@ -540,10 +728,14 @@ impl App {
                 }
                 None => {}
             }
-            self.before_pick = None;
-            self.after_pick = None;
-            self.conn_event_pick = None;
-            self.event_source_pick = None;
+            self.after_search.clear();
+            self.after_cursor = None;
+            self.before_search.clear();
+            self.before_cursor = None;
+            self.conn_event_search.clear();
+            self.conn_ev_cursor = None;
+            self.event_source_search.clear();
+            self.ev_src_cursor = None;
         }
 
         // Collect what we need before borrow
@@ -596,8 +788,11 @@ impl App {
                     ui.separator();
 
                     let conn_types = self.conn_types.clone();
-                    let all_events: Vec<(Uuid, String)> = self.events.iter()
-                        .map(|e| (e.info.id, e.info.name.clone())).collect();
+                    let all_events: Vec<(Uuid, String)> = {
+                        let mut evs: Vec<&EventDoc> = self.events.iter().collect();
+                        evs.sort_by_key(|e| (e.time.is_none(), e.time));
+                        evs.iter().map(|e| (e.info.id, e.info.name.clone())).collect()
+                    };
 
                     let state = self.add_conn.as_mut().unwrap();
                     ui.label("Name:");
@@ -621,22 +816,39 @@ impl App {
                             }
                         });
                     }
-                    ui.horizontal(|ui| {
-                        let pick_label = state.event_pick
-                            .and_then(|p| all_events.iter().find(|(id, _)| *id == p))
-                            .map(|(_, n)| n.as_str()).unwrap_or("— pick —");
-                        egui::ComboBox::new("add_conn_ev_pick", "")
-                            .selected_text(pick_label)
-                            .show_ui(ui, |ui| {
-                                for (eid, ename) in &all_events {
-                                    if !state.event_ids.contains(eid) {
-                                        ui.selectable_value(&mut state.event_pick, Some(*eid), ename);
-                                    }
-                                }
-                            });
-                        if ui.small_button("+").clicked() {
-                            if let Some(p) = state.event_pick.take() {
-                                state.event_ids.insert(p);
+                    let q = state.event_search.to_lowercase();
+                    let avail: Vec<_> = all_events.iter()
+                        .filter(|(eid, n)| !state.event_ids.contains(eid) && (q.is_empty() || n.to_lowercase().contains(&q)))
+                        .collect();
+                    let no_match = !q.is_empty() && avail.is_empty();
+                    let fill = if no_match { egui::Color32::from_rgba_unmultiplied(180, 0, 0, 80) } else { egui::Color32::TRANSPARENT };
+                    let te = egui::Frame::none().fill(fill).show(ui, |ui| {
+                        ui.add(egui::TextEdit::singleline(&mut state.event_search)
+                            .hint_text("search events…").desired_width(180.0))
+                    }).inner;
+                    if te.changed() { state.ev_cursor = None; }
+                    if te.has_focus() && !avail.is_empty() {
+                        let n = avail.len();
+                        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+                            state.ev_cursor = Some(state.ev_cursor.map_or(0, |c| (c+1).min(n-1)));
+                        }
+                        if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+                            state.ev_cursor = Some(state.ev_cursor.map_or(0, |c| c.saturating_sub(1)));
+                        }
+                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            if let Some((eid, _)) = state.ev_cursor.and_then(|c| avail.get(c)) {
+                                state.event_ids.insert(*eid);
+                                state.ev_cursor = None;
+                            }
+                        }
+                    }
+                    let cur = state.ev_cursor;
+                    egui::ScrollArea::vertical().max_height(120.0).id_salt("add_conn_ev_list").show(ui, |ui| {
+                        for (i, (eid, ename)) in avail.iter().enumerate() {
+                            let eid = *eid;
+                            if ui.selectable_label(cur == Some(i), ename.as_str()).clicked() {
+                                state.event_ids.insert(eid);
+                                state.ev_cursor = None;
                             }
                         }
                     });
@@ -674,8 +886,11 @@ impl App {
                     let views = self.saved_views.clone();
                     for view in &views {
                         ui.horizontal(|ui| {
-                            if ui.button(&view.name).clicked() {
+                            let is_active = self.active_view_id == Some(view.id);
+                            if ui.selectable_label(is_active, &view.name).clicked() {
                                 self.filter = view.filter.clone();
+                                self.prev_filter = self.filter.clone();
+                                self.active_view_id = Some(view.id);
                             }
                             if ui.small_button("🗑").clicked() {
                                 let docs = SavedViewDoc::all(&self.db).query().unwrap_or_default();
@@ -685,23 +900,95 @@ impl App {
                                         break;
                                     }
                                 }
+                                if self.active_view_id == Some(view.id) {
+                                    self.active_view_id = None;
+                                }
                                 self.reload();
                             }
                         });
                     }
                     ui.add_space(8.0);
-                    ui.collapsing("Connection Types", |ui| {
+                    ui.label(egui::RichText::new("Connection Types").strong());
+                    let mut ct_do_edit: Option<Uuid> = None;
+                    let mut ct_do_save: Option<Uuid> = None;
+                    let mut ct_do_delete: Option<Uuid> = None;
+                    let mut ct_do_add = false;
+                    let types_snap = self.conn_types.clone();
+                    for ct in &types_snap {
+                        let is_editing = self.conn_type_edit_id == Some(ct.id);
                         ui.horizontal(|ui| {
-                            ui.add(egui::TextEdit::singleline(&mut self.add_conn_type_name)
-                                .hint_text("New type…").desired_width(130.0));
-                            if ui.small_button("Add").clicked() && !self.add_conn_type_name.is_empty() {
-                                ConnectionTypeDoc::new(std::mem::take(&mut self.add_conn_type_name))
-                                    .push_into(&self.db).ok();
-                                self.reload();
-                            }
+                            let c = ct.color;
+                            ui.colored_label(egui::Color32::from_rgb(c[0], c[1], c[2]), "■");
+                            ui.label(&ct.name);
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button("🗑").clicked() { ct_do_delete = Some(ct.id); }
+                                if ui.selectable_label(is_editing, "Edit").clicked() {
+                                    if is_editing { self.conn_type_edit_id = None; }
+                                    else { ct_do_edit = Some(ct.id); }
+                                }
+                            });
                         });
-                        for ct in &self.conn_types { ui.label(&ct.name); }
+                        if is_editing {
+                            ui.indent("ct_view_edit", |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label("Name:");
+                                    ui.text_edit_singleline(&mut self.conn_type_edit_name);
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Color:");
+                                    let mut c32 = egui::Color32::from_rgb(
+                                        self.conn_type_edit_color[0],
+                                        self.conn_type_edit_color[1],
+                                        self.conn_type_edit_color[2],
+                                    );
+                                    ui.color_edit_button_srgba(&mut c32);
+                                    self.conn_type_edit_color = [c32.r(), c32.g(), c32.b()];
+                                });
+                                ui.horizontal(|ui| {
+                                    if ui.button("Save").clicked() { ct_do_save = Some(ct.id); }
+                                    if ui.button("Cancel").clicked() { self.conn_type_edit_id = None; }
+                                });
+                            });
+                        }
+                    }
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut self.add_conn_type_name)
+                            .hint_text("New type…").desired_width(130.0));
+                        if ui.small_button("Add").clicked() && !self.add_conn_type_name.is_empty() {
+                            ct_do_add = true;
+                        }
                     });
+                    if let Some(id) = ct_do_edit {
+                        if let Some(ct) = self.conn_types.iter().find(|c| c.id == id) {
+                            self.conn_type_edit_id = Some(id);
+                            self.conn_type_edit_name = ct.name.clone();
+                            self.conn_type_edit_color = ct.color;
+                        }
+                    }
+                    if let Some(id) = ct_do_save {
+                        let name = self.conn_type_edit_name.clone();
+                        let color = self.conn_type_edit_color;
+                        let docs = ConnectionTypeDoc::all(&self.db).query().unwrap_or_default();
+                        for mut doc in docs {
+                            if doc.contents.id == id {
+                                doc.contents.name = name; doc.contents.color = color;
+                                doc.update(&self.db).ok(); break;
+                            }
+                        }
+                        self.conn_type_edit_id = None;
+                        self.reload();
+                    }
+                    if let Some(id) = ct_do_delete {
+                        let docs = ConnectionTypeDoc::all(&self.db).query().unwrap_or_default();
+                        for doc in docs { if doc.contents.id == id { doc.delete(&self.db).ok(); break; } }
+                        if self.conn_type_edit_id == Some(id) { self.conn_type_edit_id = None; }
+                        self.reload();
+                    }
+                    if ct_do_add {
+                        ConnectionTypeDoc::new(std::mem::take(&mut self.add_conn_type_name))
+                            .push_into(&self.db).ok();
+                        self.reload();
+                    }
 
                 } else {
                     match self.selected.clone() {
@@ -716,6 +1003,8 @@ impl App {
                                 ui.text_edit_singleline(&mut self.edit_name);
                                 ui.label("Description (markdown):");
                                 ui.text_edit_multiline(&mut self.edit_desc);
+                                if ctx.input(|i| i.key_pressed(egui::Key::S) && i.modifiers.ctrl) { do_save_event = Some(id); }
+                                if ctx.input(|i| i.key_pressed(egui::Key::Delete)) { do_delete_event = Some(id); }
                                 ui.horizontal(|ui| {
                                     if ui.button("Save").clicked() { do_save_event = Some(id); }
                                     if ui.button("🗑 Delete").clicked() { do_delete_event = Some(id); }
@@ -736,25 +1025,41 @@ impl App {
                                             }
                                         });
                                     }
-                                    ui.horizontal(|ui| {
-                                        let pick_label = self.event_source_pick
-                                            .and_then(|p| all_srcs.iter().find(|s| s.id == p))
-                                            .map(|s| s.name.as_str()).unwrap_or("— pick —");
-                                        egui::ComboBox::new("ev_src_pick", "")
-                                            .selected_text(pick_label)
-                                            .show_ui(ui, |ui| {
-                                                for src in &all_srcs {
-                                                    if !e.sources.contains(&src.id) {
-                                                        ui.selectable_value(&mut self.event_source_pick, Some(src.id), &src.name);
-                                                    }
+                                    {
+                                        let q = self.event_source_search.to_lowercase();
+                                        let avail: Vec<_> = all_srcs.iter()
+                                            .filter(|s| !e.sources.contains(&s.id) && (q.is_empty() || s.name.to_lowercase().contains(&q)))
+                                            .collect();
+                                        let no_match = !q.is_empty() && avail.is_empty();
+                                        let fill = if no_match { egui::Color32::from_rgba_unmultiplied(180, 0, 0, 80) } else { egui::Color32::TRANSPARENT };
+                                        let te = egui::Frame::none().fill(fill).show(ui, |ui| {
+                                            ui.add(egui::TextEdit::singleline(&mut self.event_source_search)
+                                                .hint_text("search sources…").desired_width(180.0))
+                                        }).inner;
+                                        if te.changed() { self.ev_src_cursor = None; }
+                                        if te.has_focus() && !avail.is_empty() {
+                                            let n = avail.len();
+                                            if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+                                                self.ev_src_cursor = Some(self.ev_src_cursor.map_or(0, |c| (c+1).min(n-1)));
+                                            }
+                                            if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+                                                self.ev_src_cursor = Some(self.ev_src_cursor.map_or(0, |c| c.saturating_sub(1)));
+                                            }
+                                            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                                if let Some(src) = self.ev_src_cursor.and_then(|c| avail.get(c)) {
+                                                    do_add_source = Some((id, src.id));
+                                                    self.ev_src_cursor = None;
                                                 }
-                                            });
-                                        if ui.small_button("+").clicked() {
-                                            if let Some(p) = self.event_source_pick.take() {
-                                                do_add_source = Some((id, p));
                                             }
                                         }
-                                    });
+                                        let cur = self.ev_src_cursor;
+                                        for (i, src) in avail.iter().enumerate() {
+                                            if ui.selectable_label(cur == Some(i), &src.name).clicked() {
+                                                do_add_source = Some((id, src.id));
+                                                self.ev_src_cursor = None;
+                                            }
+                                        }
+                                    }
                                 });
 
                                 // Time section
@@ -781,10 +1086,12 @@ impl App {
 
                                 // Ordering section
                                 ui.collapsing("🔗 Ordering", |ui| {
-                                    let all_other: Vec<(Uuid, String)> = self.events.iter()
-                                        .filter(|ev| ev.info.id != id)
-                                        .map(|ev| (ev.info.id, ev.info.name.clone()))
-                                        .collect();
+                                    let all_other: Vec<(Uuid, String)> = {
+                                        let mut evs: Vec<&EventDoc> = self.events.iter()
+                                            .filter(|ev| ev.info.id != id).collect();
+                                        evs.sort_by_key(|e| (e.time.is_none(), e.time));
+                                        evs.iter().map(|ev| (ev.info.id, ev.info.name.clone())).collect()
+                                    };
 
                                     ui.label(egui::RichText::new("Comes after:").strong());
                                     let after_ids: Vec<Uuid> = e.after.iter().copied().collect();
@@ -798,20 +1105,45 @@ impl App {
                                             }
                                         });
                                     }
-                                    ui.horizontal(|ui| {
-                                        let pl = self.after_pick.and_then(|p| all_other.iter().find(|(i, _)| *i == p))
-                                            .map(|(_, n)| n.as_str()).unwrap_or("— pick —");
-                                        egui::ComboBox::new("after_pick", "").selected_text(pl).show_ui(ui, |ui| {
-                                            for (eid, en) in &all_other {
-                                                ui.selectable_value(&mut self.after_pick, Some(*eid), en);
+                                    {
+                                        let q = self.after_search.to_lowercase();
+                                        let avail: Vec<_> = all_other.iter()
+                                            .filter(|(eid, n)| !e.after.contains(eid) && (q.is_empty() || n.to_lowercase().contains(&q)))
+                                            .collect();
+                                        let no_match = !q.is_empty() && avail.is_empty();
+                                        let fill = if no_match { egui::Color32::from_rgba_unmultiplied(180, 0, 0, 80) } else { egui::Color32::TRANSPARENT };
+                                        let te = egui::Frame::none().fill(fill).show(ui, |ui| {
+                                            ui.add(egui::TextEdit::singleline(&mut self.after_search)
+                                                .hint_text("search events…").desired_width(180.0))
+                                        }).inner;
+                                        if te.changed() { self.after_cursor = None; }
+                                        if te.has_focus() && !avail.is_empty() {
+                                            let n = avail.len();
+                                            if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+                                                self.after_cursor = Some(self.after_cursor.map_or(0, |c| (c+1).min(n-1)));
                                             }
-                                        });
-                                        if ui.small_button("+").clicked() {
-                                            if let Some(p) = self.after_pick.take() {
-                                                self.update_event(id, |ev| { ev.after.insert(p); });
+                                            if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+                                                self.after_cursor = Some(self.after_cursor.map_or(0, |c| c.saturating_sub(1)));
+                                            }
+                                            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                                if let Some((eid, _)) = self.after_cursor.and_then(|c| avail.get(c)) {
+                                                    let eid = *eid;
+                                                    self.update_event(id, |ev| { ev.after.insert(eid); });
+                                                    self.after_cursor = None;
+                                                }
                                             }
                                         }
-                                    });
+                                        let cur = self.after_cursor;
+                                        egui::ScrollArea::vertical().max_height(80.0).id_salt("after_list").show(ui, |ui| {
+                                            for (i, (eid, en)) in avail.iter().enumerate() {
+                                                let eid = *eid;
+                                                if ui.selectable_label(cur == Some(i), en.as_str()).clicked() {
+                                                    self.update_event(id, |ev| { ev.after.insert(eid); });
+                                                    self.after_cursor = None;
+                                                }
+                                            }
+                                        });
+                                    }
 
                                     ui.add_space(4.0);
                                     ui.label(egui::RichText::new("Comes before:").strong());
@@ -826,20 +1158,45 @@ impl App {
                                             }
                                         });
                                     }
-                                    ui.horizontal(|ui| {
-                                        let pl = self.before_pick.and_then(|p| all_other.iter().find(|(i, _)| *i == p))
-                                            .map(|(_, n)| n.as_str()).unwrap_or("— pick —");
-                                        egui::ComboBox::new("before_pick", "").selected_text(pl).show_ui(ui, |ui| {
-                                            for (eid, en) in &all_other {
-                                                ui.selectable_value(&mut self.before_pick, Some(*eid), en);
+                                    {
+                                        let q = self.before_search.to_lowercase();
+                                        let avail: Vec<_> = all_other.iter()
+                                            .filter(|(eid, n)| !e.before.contains(eid) && (q.is_empty() || n.to_lowercase().contains(&q)))
+                                            .collect();
+                                        let no_match = !q.is_empty() && avail.is_empty();
+                                        let fill = if no_match { egui::Color32::from_rgba_unmultiplied(180, 0, 0, 80) } else { egui::Color32::TRANSPARENT };
+                                        let te = egui::Frame::none().fill(fill).show(ui, |ui| {
+                                            ui.add(egui::TextEdit::singleline(&mut self.before_search)
+                                                .hint_text("search events…").desired_width(180.0))
+                                        }).inner;
+                                        if te.changed() { self.before_cursor = None; }
+                                        if te.has_focus() && !avail.is_empty() {
+                                            let n = avail.len();
+                                            if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+                                                self.before_cursor = Some(self.before_cursor.map_or(0, |c| (c+1).min(n-1)));
                                             }
-                                        });
-                                        if ui.small_button("+").clicked() {
-                                            if let Some(p) = self.before_pick.take() {
-                                                self.update_event(id, |ev| { ev.before.insert(p); });
+                                            if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+                                                self.before_cursor = Some(self.before_cursor.map_or(0, |c| c.saturating_sub(1)));
+                                            }
+                                            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                                if let Some((eid, _)) = self.before_cursor.and_then(|c| avail.get(c)) {
+                                                    let eid = *eid;
+                                                    self.update_event(id, |ev| { ev.before.insert(eid); });
+                                                    self.before_cursor = None;
+                                                }
                                             }
                                         }
-                                    });
+                                        let cur = self.before_cursor;
+                                        egui::ScrollArea::vertical().max_height(80.0).id_salt("before_list").show(ui, |ui| {
+                                            for (i, (eid, en)) in avail.iter().enumerate() {
+                                                let eid = *eid;
+                                                if ui.selectable_label(cur == Some(i), en.as_str()).clicked() {
+                                                    self.update_event(id, |ev| { ev.before.insert(eid); });
+                                                    self.before_cursor = None;
+                                                }
+                                            }
+                                        });
+                                    }
                                 });
 
                                 // Tags
@@ -858,12 +1215,31 @@ impl App {
                                         });
                                     }
                                     ui.horizontal(|ui| {
-                                        ui.add(egui::TextEdit::singleline(&mut self.edit_tag_input)
+                                        let te = ui.add(egui::TextEdit::singleline(&mut self.edit_tag_input)
                                             .hint_text("tag or a::b::c").desired_width(140.0));
-                                        if ui.small_button("+").clicked() && !self.edit_tag_input.is_empty() {
+                                        let confirm = ui.small_button("+").clicked()
+                                            || (te.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                                        if confirm && !self.edit_tag_input.is_empty() {
                                             do_add_tag_event = Some((id, std::mem::take(&mut self.edit_tag_input)));
                                         }
                                     });
+                                    if !self.edit_tag_input.is_empty() {
+                                        let q = self.edit_tag_input.to_lowercase();
+                                        let suggestions: Vec<_> = all_tags.iter()
+                                            .filter(|t| !e.info.tags.contains(&t.id) && t.full_name(&all_tags).to_lowercase().contains(&q))
+                                            .map(|t| t.full_name(&all_tags))
+                                            .collect();
+                                        if !suggestions.is_empty() {
+                                            ui.horizontal_wrapped(|ui| {
+                                                for fname in suggestions {
+                                                    if ui.small_button(&fname).clicked() {
+                                                        do_add_tag_event = Some((id, fname));
+                                                        self.edit_tag_input.clear();
+                                                    }
+                                                }
+                                            });
+                                        }
+                                    }
                                 });
 
                                 ui.separator();
@@ -886,13 +1262,16 @@ impl App {
                                 ui.label("Type:");
                                 let conn_types = self.conn_types.clone();
                                 for ct in &conn_types {
-                                    if ui.selectable_label(self.edit_conn_type == Some(ct.id), &ct.name).clicked() {
+                                    let r = ui.selectable_label(self.edit_conn_type == Some(ct.id), &ct.name);
+                                    if r.clicked() || (r.has_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter))) {
                                         self.edit_conn_type = Some(ct.id);
                                     }
                                 }
 
                                 ui.label("Description (markdown):");
                                 ui.text_edit_multiline(&mut self.edit_desc);
+                                if ctx.input(|i| i.key_pressed(egui::Key::S) && i.modifiers.ctrl) { do_save_conn = Some(id); }
+                                if ctx.input(|i| i.key_pressed(egui::Key::Delete)) { do_delete_conn = Some(id); }
                                 ui.horizontal(|ui| {
                                     if ui.button("Save").clicked() { do_save_conn = Some(id); }
                                     if ui.button("🗑 Delete").clicked() { do_delete_conn = Some(id); }
@@ -900,9 +1279,22 @@ impl App {
 
                                 ui.separator();
                                 ui.label(egui::RichText::new("Events in connection:").strong());
-                                let all_events: Vec<(Uuid, String)> = self.events.iter()
-                                    .map(|e| (e.info.id, e.info.name.clone())).collect();
-                                let ev_ids: Vec<Uuid> = c.events.iter().copied().collect();
+                                let all_events: Vec<(Uuid, String)> = {
+                                    let mut evs: Vec<&EventDoc> = self.events.iter().collect();
+                                    evs.sort_by_key(|e| (e.time.is_none(), e.time));
+                                    evs.iter().map(|e| (e.info.id, e.info.name.clone())).collect()
+                                };
+                                let mut ev_ids: Vec<Uuid> = c.events.iter().copied().collect();
+                                ev_ids.sort_by(|a, b| {
+                                    let ta = self.events.iter().find(|e| e.info.id == *a).and_then(|e| e.time);
+                                    let tb = self.events.iter().find(|e| e.info.id == *b).and_then(|e| e.time);
+                                    match (ta, tb) {
+                                        (Some(ta), Some(tb)) => ta.cmp(&tb),
+                                        (Some(_), None) => std::cmp::Ordering::Less,
+                                        (None, Some(_)) => std::cmp::Ordering::Greater,
+                                        (None, None) => std::cmp::Ordering::Equal,
+                                    }
+                                });
                                 for eid in &ev_ids {
                                     ui.horizontal(|ui| {
                                         let ename = all_events.iter().find(|(i, _)| i == eid)
@@ -913,25 +1305,45 @@ impl App {
                                         }
                                     });
                                 }
-                                ui.horizontal(|ui| {
-                                    let pick_label = self.conn_event_pick
-                                        .and_then(|p| all_events.iter().find(|(i, _)| *i == p))
-                                        .map(|(_, n)| n.as_str()).unwrap_or("— pick —");
-                                    egui::ComboBox::new("conn_ev_pick", "")
-                                        .selected_text(pick_label)
-                                        .show_ui(ui, |ui| {
-                                            for (eid, ename) in &all_events {
-                                                if !c.events.contains(eid) {
-                                                    ui.selectable_value(&mut self.conn_event_pick, Some(*eid), ename);
-                                                }
+                                {
+                                    let q = self.conn_event_search.to_lowercase();
+                                    let avail: Vec<_> = all_events.iter()
+                                        .filter(|(eid, n)| !c.events.contains(eid) && (q.is_empty() || n.to_lowercase().contains(&q)))
+                                        .collect();
+                                    let no_match = !q.is_empty() && avail.is_empty();
+                                    let fill = if no_match { egui::Color32::from_rgba_unmultiplied(180, 0, 0, 80) } else { egui::Color32::TRANSPARENT };
+                                    let te = egui::Frame::none().fill(fill).show(ui, |ui| {
+                                        ui.add(egui::TextEdit::singleline(&mut self.conn_event_search)
+                                            .hint_text("search events…").desired_width(180.0))
+                                    }).inner;
+                                    if te.changed() { self.conn_ev_cursor = None; }
+                                    if te.has_focus() && !avail.is_empty() {
+                                        let n = avail.len();
+                                        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+                                            self.conn_ev_cursor = Some(self.conn_ev_cursor.map_or(0, |c| (c+1).min(n-1)));
+                                        }
+                                        if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+                                            self.conn_ev_cursor = Some(self.conn_ev_cursor.map_or(0, |c| c.saturating_sub(1)));
+                                        }
+                                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                            if let Some((eid, _)) = self.conn_ev_cursor.and_then(|c| avail.get(c)) {
+                                                let eid = *eid;
+                                                self.update_connection(id, |conn| { conn.events.insert(eid); });
+                                                self.conn_ev_cursor = None;
                                             }
-                                        });
-                                    if ui.small_button("+").clicked() {
-                                        if let Some(p) = self.conn_event_pick.take() {
-                                            self.update_connection(id, |conn| { conn.events.insert(p); });
                                         }
                                     }
-                                });
+                                    let cur = self.conn_ev_cursor;
+                                    egui::ScrollArea::vertical().max_height(120.0).id_salt("conn_ev_list").show(ui, |ui| {
+                                        for (i, (eid, ename)) in avail.iter().enumerate() {
+                                            let eid = *eid;
+                                            if ui.selectable_label(cur == Some(i), ename.as_str()).clicked() {
+                                                self.update_connection(id, |conn| { conn.events.insert(eid); });
+                                                self.conn_ev_cursor = None;
+                                            }
+                                        }
+                                    });
+                                }
 
                                 // Tags
                                 ui.collapsing("🏷 Tags", |ui| {
@@ -950,12 +1362,31 @@ impl App {
                                         });
                                     }
                                     ui.horizontal(|ui| {
-                                        ui.add(egui::TextEdit::singleline(&mut self.edit_tag_input)
+                                        let te = ui.add(egui::TextEdit::singleline(&mut self.edit_tag_input)
                                             .hint_text("tag or a::b::c").desired_width(140.0));
-                                        if ui.small_button("+").clicked() && !self.edit_tag_input.is_empty() {
+                                        let confirm = ui.small_button("+").clicked()
+                                            || (te.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                                        if confirm && !self.edit_tag_input.is_empty() {
                                             do_add_tag_conn = Some((cid, std::mem::take(&mut self.edit_tag_input)));
                                         }
                                     });
+                                    if !self.edit_tag_input.is_empty() {
+                                        let q = self.edit_tag_input.to_lowercase();
+                                        let suggestions: Vec<_> = all_tags.iter()
+                                            .filter(|t| !c.info.tags.contains(&t.id) && t.full_name(&all_tags).to_lowercase().contains(&q))
+                                            .map(|t| t.full_name(&all_tags))
+                                            .collect();
+                                        if !suggestions.is_empty() {
+                                            ui.horizontal_wrapped(|ui| {
+                                                for fname in suggestions {
+                                                    if ui.small_button(&fname).clicked() {
+                                                        do_add_tag_conn = Some((cid, fname));
+                                                        self.edit_tag_input.clear();
+                                                    }
+                                                }
+                                            });
+                                        }
+                                    }
                                 });
 
                                 ui.separator();
@@ -981,18 +1412,25 @@ impl App {
             ev.time = state.use_time.then(|| {
                 state.date.and_hms_opt(state.hour, state.minute, 0).unwrap().and_utc()
             });
+            let ev_id = ev.info.id;
             ev.push_into(&self.db).ok();
+            self.push_undo(UndoOp::CreateEvent(ev_id));
             self.reload();
+            self.add_event = Some(AddEvent::default());
         }
         if do_create_conn {
             let state = self.add_conn.take().unwrap();
-            if let Some(tid) = state.type_id {
+            let type_id = state.type_id;
+            if let Some(tid) = type_id {
                 let mut conn = ConnectionDoc::new(state.name, tid);
                 conn.info.description = state.description;
                 conn.events = state.event_ids;
+                let conn_id = conn.info.id;
                 conn.push_into(&self.db).ok();
+                self.push_undo(UndoOp::CreateConnection(conn_id));
             }
             self.reload();
+            self.add_conn = Some(AddConnection::new(type_id.or_else(|| self.conn_types.first().map(|t| t.id))));
         }
         if do_cancel {
             self.add_event = None;
@@ -1034,7 +1472,11 @@ impl App {
         if let Some(id) = do_delete_event {
             let docs = EventDoc::all(&self.db).query().unwrap_or_default();
             for doc in docs {
-                if doc.contents.info.id == id { doc.delete(&self.db).ok(); break; }
+                if doc.contents.info.id == id {
+                    self.push_undo(UndoOp::DeleteEvent(doc.contents.clone()));
+                    doc.delete(&self.db).ok();
+                    break;
+                }
             }
             self.selected = None;
             self.reload();
@@ -1042,7 +1484,11 @@ impl App {
         if let Some(id) = do_delete_conn {
             let docs = ConnectionDoc::all(&self.db).query().unwrap_or_default();
             for doc in docs {
-                if doc.contents.info.id == id { doc.delete(&self.db).ok(); break; }
+                if doc.contents.info.id == id {
+                    self.push_undo(UndoOp::DeleteConnection(doc.contents.clone()));
+                    doc.delete(&self.db).ok();
+                    break;
+                }
             }
             self.selected = None;
             self.reload();
@@ -1341,13 +1787,20 @@ impl App {
     }
 
     fn paint_timeline(&mut self, ui: &mut egui::Ui) {
-        // ── Single time-aware ordered list (from sort.rs, cycles excluded) ────
+        // ── Time-ordered display list ─────────────────────────────────────────
+        // Conflict events (DAG cycles) are included but drawn with red node.
         let conflict_ids = &self.conflict_ids;
-        let timeline_events: Vec<&EventDoc> = self.ordered_ids.iter()
-            .filter_map(|id| self.events.iter().find(|e| &e.info.id == id))
-            .filter(|e| !conflict_ids.contains(&e.info.id))
+        let mut timeline_events: Vec<&EventDoc> = self.events.iter()
             .filter(|e| event_visible(e, &self.tags, &self.filter))
             .collect();
+        timeline_events.sort_by(|a, b| {
+            match (a.time, b.time) {
+                (Some(ta), Some(tb)) => ta.cmp(&tb),
+                (Some(_),  None)     => std::cmp::Ordering::Less,
+                (None,     Some(_))  => std::cmp::Ordering::Greater,
+                (None,     None)     => a.info.name.cmp(&b.info.name),
+            }
+        });
 
         // ── Lanes: sources (git branches) + connections ───────────────────────
         let visible_conns: Vec<&ConnectionDoc> = {
@@ -1368,12 +1821,19 @@ impl App {
                 .collect()
         };
 
-        let num_src        = self.sources.len();
+        let visible_sources: Vec<&SourceDoc> =
+            if self.filter.source_ids.is_empty() && !self.all_sources_unchecked {
+                self.sources.iter().collect()
+            } else {
+                self.sources.iter().filter(|s| self.filter.source_ids.contains(&s.id)).collect()
+            };
+
+        let num_src        = visible_sources.len();
         let orphan_lane    = num_src;
         let num_conn_lanes = visible_conns.len();
         let num_lanes      = num_src + 1 + num_conn_lanes;
 
-        let src_lane_map: std::collections::HashMap<Uuid, usize> = self.sources.iter()
+        let src_lane_map: std::collections::HashMap<Uuid, usize> = visible_sources.iter()
             .enumerate().map(|(i, s)| (s.id, i)).collect();
         let src_color = |i: usize| LANE_COLORS[i % LANE_COLORS.len()];
 
@@ -1399,7 +1859,7 @@ impl App {
         let text_x0  = origin.x + left_pad + num_lanes as f32 * lane_w + 8.0;
 
         // ── Source lane headers ───────────────────────────────────────────────
-        for (i, src) in self.sources.iter().enumerate() {
+        for (i, src) in visible_sources.iter().enumerate() {
             let galley = painter.ctx().fonts(|f| f.layout_no_wrap(
                 src.name.clone(),
                 FontId::proportional(10.0),
@@ -1415,7 +1875,7 @@ impl App {
         }
 
         // ── Source vertical lane lines ────────────────────────────────────────
-        for (i, src) in self.sources.iter().enumerate() {
+        for (i, src) in visible_sources.iter().enumerate() {
             let rows: Vec<usize> = timeline_events.iter().enumerate()
                 .filter(|(_, e)| e.sources.contains(&src.id))
                 .map(|(r, _)| r).collect();
@@ -1556,7 +2016,10 @@ impl App {
             }
 
             // Primary node
-            let fill = if is_sel { Color32::WHITE } else { primary_color };
+            let is_conflict = conflict_ids.contains(&ev.info.id);
+            let fill = if is_sel { Color32::WHITE }
+                       else if is_conflict { Color32::from_rgb(180, 40, 40) }
+                       else { primary_color };
             painter.circle_filled(egui::pos2(x, y), node_r, fill);
             if is_sel {
                 painter.circle_stroke(egui::pos2(x, y), node_r + 2.0,
@@ -1564,10 +2027,7 @@ impl App {
             }
 
             // Label
-            let label = match ev.time {
-                Some(t) => format!("{} · {}", ev.info.name, t.format("%Y-%m-%d")),
-                None => ev.info.name.clone(),
-            };
+            let label = ev.info.name.clone();
             let text_color = if is_dim { Color32::from_gray(120) } else { Color32::WHITE };
             painter.text(egui::pos2(text_x0, y - 7.0), egui::Align2::LEFT_TOP,
                 &label, FontId::proportional(14.0), text_color);

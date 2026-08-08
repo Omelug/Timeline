@@ -136,7 +136,7 @@ impl SourceDoc {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct FilterState {
     pub tag_query: String,
     pub name_query: String,
