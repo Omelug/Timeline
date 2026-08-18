@@ -1,0 +1,584 @@
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+use bonsaidb::{core::schema::SerializedCollection, local::Database};
+use chrono::Timelike;
+use egui::{CentralPanel, Color32, FontId, ScrollArea, SidePanel, TopBottomPanel};
+use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
+use egui_extras::DatePickerButton;
+use uuid::Uuid;
+
+use crate::{
+    db,
+    filter::{connection_visible, event_visible},
+    model::*,
+    sort::sort_events,
+};
+
+mod canvas;
+mod connections;
+mod navbar;
+mod right_panel;
+mod tags;
+mod top_bar;
+#[cfg(test)]
+mod tests;
+
+// ── Shared types ──────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(super) enum Tab {
+    #[default]
+    File,
+    Tags,
+    Connections,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Selected {
+    Event(Uuid),
+    Connection(Uuid),
+}
+
+pub(super) enum UndoOp {
+    Event(EventDoc),
+    Connection(ConnectionDoc),
+    CreateEvent(Uuid),
+    CreateConnection(Uuid),
+    DeleteEvent(EventDoc),
+    DeleteConnection(ConnectionDoc),
+}
+
+pub(super) const MAX_UNDO: usize = 100;
+
+pub(super) struct AddEvent {
+    pub name: String,
+    pub description: String,
+    pub use_time: bool,
+    pub date: chrono::NaiveDate,
+    pub hour: u32,
+    pub minute: u32,
+}
+
+impl Default for AddEvent {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            description: String::new(),
+            use_time: false,
+            date: chrono::Utc::now().date_naive(),
+            hour: 0,
+            minute: 0,
+        }
+    }
+}
+
+pub(super) struct AddConnection {
+    pub name: String,
+    pub description: String,
+    pub type_id: Option<Uuid>,
+    pub event_ids: HashSet<Uuid>,
+    pub event_search: String,
+    pub ev_cursor: Option<usize>,
+}
+
+impl AddConnection {
+    pub fn new(default_type: Option<Uuid>) -> Self {
+        Self {
+            name: String::new(),
+            description: String::new(),
+            type_id: default_type,
+            event_ids: HashSet::new(),
+            event_search: String::new(),
+            ev_cursor: None,
+        }
+    }
+}
+
+// ── App ───────────────────────────────────────────────────────────────────────
+
+pub struct App {
+    pub(super) db: Database,
+
+    pub(super) events: Vec<EventDoc>,
+    pub(super) connections: Vec<ConnectionDoc>,
+    pub(super) tags: Vec<TagDoc>,
+    pub(super) sources: Vec<SourceDoc>,
+    pub(super) conn_types: Vec<ConnectionTypeDoc>,
+    pub(super) saved_views: Vec<SavedViewDoc>,
+
+    pub(super) ordered_ids: Vec<Uuid>,
+    pub(super) conflict_ids: HashSet<Uuid>,
+
+    pub(super) filter: FilterState,
+    pub(super) selected: Option<Selected>,
+    pub(super) md_cache: CommonMarkCache,
+    pub(super) local_source_id: Uuid,
+
+    pub(super) add_event: Option<AddEvent>,
+    pub(super) add_conn: Option<AddConnection>,
+
+    pub(super) edit_name: String,
+    pub(super) edit_desc: String,
+    pub(super) edit_date: chrono::NaiveDate,
+    pub(super) edit_hour: u32,
+    pub(super) edit_minute: u32,
+    pub(super) edit_conn_type: Option<Uuid>,
+    pub(super) after_search: String,
+    pub(super) after_cursor: Option<usize>,
+    pub(super) before_search: String,
+    pub(super) before_cursor: Option<usize>,
+    pub(super) conn_event_search: String,
+    pub(super) conn_ev_cursor: Option<usize>,
+    pub(super) event_source_search: String,
+    pub(super) ev_src_cursor: Option<usize>,
+    pub(super) last_selected: Option<Selected>,
+
+    pub(super) show_views: bool,
+    pub(super) new_view_name: String,
+    pub(super) add_conn_type_name: String,
+    pub(super) add_source_name: String,
+    pub(super) project_path: PathBuf,
+
+    pub(super) active_tab: Tab,
+    pub(super) tag_search: String,
+    pub(super) edit_tag_input: String,
+    pub(super) conn_type_edit_id: Option<Uuid>,
+    pub(super) conn_type_edit_name: String,
+    pub(super) conn_type_edit_color: [u8; 3],
+
+    pub(super) tag_edit_id: Option<Uuid>,
+    pub(super) tag_edit_use_bg: bool,
+    pub(super) tag_edit_bg: [u8; 3],
+    pub(super) tag_edit_use_text: bool,
+    pub(super) tag_edit_text: [u8; 3],
+
+    pub(super) all_sources_unchecked: bool,
+    pub(super) request_name_focus: bool,
+    pub(super) undo_stack: Vec<UndoOp>,
+    pub(super) redo_stack: Vec<UndoOp>,
+
+    pub(super) active_view_id: Option<Uuid>,
+    pub(super) prev_filter: FilterState,
+}
+
+impl App {
+    /// Open (or create) a project at `path` without needing an egui context.
+    /// Used both by `new()` and by tests.
+    pub fn open(path: PathBuf) -> Self {
+        std::fs::create_dir_all(&path).expect("cannot create project directory");
+        let db = db::open_at(&path).expect("failed to open database");
+        let local_source_id = Self::ensure_local_source(&db);
+        Self::ensure_default_conn_type(&db);
+
+        let mut app = Self {
+            db,
+            project_path: path,
+            events: vec![],
+            connections: vec![],
+            tags: vec![],
+            sources: vec![],
+            conn_types: vec![],
+            saved_views: vec![],
+            ordered_ids: vec![],
+            conflict_ids: HashSet::new(),
+            filter: FilterState::show_all(),
+            selected: None,
+            md_cache: CommonMarkCache::default(),
+            local_source_id,
+            add_event: None,
+            add_conn: None,
+            edit_name: String::new(),
+            edit_desc: String::new(),
+            edit_date: chrono::Utc::now().date_naive(),
+            edit_hour: 0,
+            edit_minute: 0,
+            edit_conn_type: None,
+            after_search: String::new(),
+            after_cursor: None,
+            before_search: String::new(),
+            before_cursor: None,
+            conn_event_search: String::new(),
+            conn_ev_cursor: None,
+            event_source_search: String::new(),
+            ev_src_cursor: None,
+            last_selected: None,
+            show_views: false,
+            new_view_name: String::new(),
+            add_conn_type_name: String::new(),
+            add_source_name: String::new(),
+            active_tab: Tab::File,
+            tag_search: String::new(),
+            edit_tag_input: String::new(),
+            conn_type_edit_id: None,
+            conn_type_edit_name: String::new(),
+            conn_type_edit_color: [100, 180, 255],
+            tag_edit_id: None,
+            tag_edit_use_bg: false,
+            tag_edit_bg: [80, 80, 80],
+            tag_edit_use_text: false,
+            tag_edit_text: [220, 220, 220],
+            all_sources_unchecked: false,
+            request_name_focus: false,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            active_view_id: None,
+            prev_filter: FilterState::show_all(),
+        };
+        app.reload();
+        app
+    }
+
+    pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
+        Self::open(default_project_path())
+    }
+
+    pub(super) fn open_project(&mut self, path: PathBuf) {
+        std::fs::create_dir_all(&path).ok();
+        match db::open_at(&path) {
+            Ok(new_db) => {
+                self.db = new_db;
+                self.project_path = path;
+                self.local_source_id = Self::ensure_local_source(&self.db);
+                Self::ensure_default_conn_type(&self.db);
+                self.selected = None;
+                self.add_event = None;
+                self.add_conn = None;
+                self.active_view_id = None;
+                self.reload();
+            }
+            Err(e) => eprintln!("Failed to open project: {e}"),
+        }
+    }
+
+    fn ensure_local_source(db: &Database) -> Uuid {
+        let sources: Vec<SourceDoc> = SourceDoc::all(db).query()
+            .unwrap_or_default().into_iter().map(|d| d.contents).collect();
+        if let Some(s) = sources.iter().find(|s| s.name == "Local") {
+            return s.id;
+        }
+        let s = SourceDoc::local();
+        let id = s.id;
+        s.push_into(db).ok();
+        id
+    }
+
+    fn ensure_default_conn_type(db: &Database) {
+        let types: Vec<ConnectionTypeDoc> = ConnectionTypeDoc::all(db).query()
+            .unwrap_or_default().into_iter().map(|d| d.contents).collect();
+        if types.is_empty() {
+            for name in ["relates to", "causes", "concurrent with"] {
+                ConnectionTypeDoc::new(name).push_into(db).ok();
+            }
+        }
+    }
+
+    pub(super) fn reload(&mut self) {
+        macro_rules! load {
+            ($T:ty) => {
+                <$T>::all(&self.db)
+                    .query()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|d| d.contents)
+                    .collect()
+            };
+        }
+        self.events = load!(EventDoc);
+        self.connections = load!(ConnectionDoc);
+        self.tags = load!(TagDoc);
+        self.sources = load!(SourceDoc);
+        self.conn_types = load!(ConnectionTypeDoc);
+        self.saved_views = load!(SavedViewDoc);
+        let (ordered, conflicts) = sort_events(&self.events);
+        self.ordered_ids = ordered;
+        self.conflict_ids = conflicts;
+    }
+
+    // ── Read-only accessors (usable in tests without field visibility) ────────
+
+    pub fn events(&self) -> &[EventDoc] { &self.events }
+    pub fn connections(&self) -> &[ConnectionDoc] { &self.connections }
+    pub fn conn_types(&self) -> &[ConnectionTypeDoc] { &self.conn_types }
+
+    // ── Mutation actions (logic, no egui dependency) ──────────────────────────
+
+    pub fn create_event(&mut self, name: String, description: String, time: Option<chrono::DateTime<chrono::Utc>>) -> Uuid {
+        let mut ev = EventDoc::new(name, self.local_source_id);
+        ev.info.description = description;
+        ev.time = time;
+        let id = ev.info.id;
+        ev.push_into(&self.db).ok();
+        self.push_undo(UndoOp::CreateEvent(id));
+        self.reload();
+        id
+    }
+
+    pub fn create_connection_with(&mut self, name: String, description: String, type_id: Uuid, events: HashSet<Uuid>) -> Uuid {
+        let mut conn = ConnectionDoc::new(name, type_id);
+        conn.info.description = description;
+        conn.events = events;
+        let id = conn.info.id;
+        conn.push_into(&self.db).ok();
+        self.push_undo(UndoOp::CreateConnection(id));
+        self.reload();
+        id
+    }
+
+    pub fn delete_event_id(&mut self, id: Uuid) {
+        let docs = EventDoc::all(&self.db).query().unwrap_or_default();
+        for doc in docs {
+            if doc.contents.info.id == id {
+                self.push_undo(UndoOp::DeleteEvent(doc.contents.clone()));
+                doc.delete(&self.db).ok();
+                break;
+            }
+        }
+        self.selected = None;
+        self.reload();
+    }
+
+    pub fn delete_connection_id(&mut self, id: Uuid) {
+        let docs = ConnectionDoc::all(&self.db).query().unwrap_or_default();
+        for doc in docs {
+            if doc.contents.info.id == id {
+                self.push_undo(UndoOp::DeleteConnection(doc.contents.clone()));
+                doc.delete(&self.db).ok();
+                break;
+            }
+        }
+        self.selected = None;
+        self.reload();
+    }
+
+    pub fn update_event(&mut self, id: Uuid, f: impl FnOnce(&mut EventDoc)) {
+        let docs = EventDoc::all(&self.db).query().unwrap_or_default();
+        if let Some(mut doc) = docs.into_iter().find(|d| d.contents.info.id == id) {
+            self.push_undo(UndoOp::Event(doc.contents.clone()));
+            f(&mut doc.contents);
+            doc.update(&self.db).ok();
+            self.reload();
+        }
+    }
+
+    pub fn update_connection(&mut self, id: Uuid, f: impl FnOnce(&mut ConnectionDoc)) {
+        let docs = ConnectionDoc::all(&self.db).query().unwrap_or_default();
+        if let Some(mut doc) = docs.into_iter().find(|d| d.contents.info.id == id) {
+            self.push_undo(UndoOp::Connection(doc.contents.clone()));
+            f(&mut doc.contents);
+            doc.update(&self.db).ok();
+            self.reload();
+        }
+    }
+
+    pub(super) fn push_undo(&mut self, op: UndoOp) {
+        self.redo_stack.clear();
+        self.undo_stack.push(op);
+        if self.undo_stack.len() > MAX_UNDO {
+            self.undo_stack.remove(0);
+        }
+    }
+
+    pub(super) fn apply_op(&mut self, op: UndoOp) -> Option<UndoOp> {
+        match op {
+            UndoOp::Event(before) => {
+                let id = before.info.id;
+                let docs = EventDoc::all(&self.db).query().unwrap_or_default();
+                if let Some(mut doc) = docs.into_iter().find(|d| d.contents.info.id == id) {
+                    let inverse = UndoOp::Event(doc.contents.clone());
+                    doc.contents = before;
+                    doc.update(&self.db).ok();
+                    self.reload();
+                    return Some(inverse);
+                }
+                None
+            }
+            UndoOp::Connection(before) => {
+                let id = before.info.id;
+                let docs = ConnectionDoc::all(&self.db).query().unwrap_or_default();
+                if let Some(mut doc) = docs.into_iter().find(|d| d.contents.info.id == id) {
+                    let inverse = UndoOp::Connection(doc.contents.clone());
+                    doc.contents = before;
+                    doc.update(&self.db).ok();
+                    self.reload();
+                    return Some(inverse);
+                }
+                None
+            }
+            UndoOp::CreateEvent(id) => {
+                let docs = EventDoc::all(&self.db).query().unwrap_or_default();
+                if let Some(doc) = docs.into_iter().find(|d| d.contents.info.id == id) {
+                    let snapshot = doc.contents.clone();
+                    doc.delete(&self.db).ok();
+                    self.reload();
+                    return Some(UndoOp::DeleteEvent(snapshot));
+                }
+                None
+            }
+            UndoOp::CreateConnection(id) => {
+                let docs = ConnectionDoc::all(&self.db).query().unwrap_or_default();
+                if let Some(doc) = docs.into_iter().find(|d| d.contents.info.id == id) {
+                    let snapshot = doc.contents.clone();
+                    doc.delete(&self.db).ok();
+                    self.reload();
+                    return Some(UndoOp::DeleteConnection(snapshot));
+                }
+                None
+            }
+            UndoOp::DeleteEvent(doc) => {
+                let id = doc.info.id;
+                doc.push_into(&self.db).ok();
+                self.reload();
+                Some(UndoOp::CreateEvent(id))
+            }
+            UndoOp::DeleteConnection(doc) => {
+                let id = doc.info.id;
+                doc.push_into(&self.db).ok();
+                self.reload();
+                Some(UndoOp::CreateConnection(id))
+            }
+        }
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(op) = self.undo_stack.pop() {
+            if let Some(inv) = self.apply_op(op) {
+                self.redo_stack.push(inv);
+            }
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(op) = self.redo_stack.pop() {
+            if let Some(inv) = self.apply_op(op) {
+                self.undo_stack.push(inv);
+            }
+        }
+    }
+
+    pub(super) fn find_or_create_tag(&mut self, query: &str) -> Uuid {
+        let parts: Vec<&str> = query.split("::").map(str::trim).filter(|s| !s.is_empty()).collect();
+        if parts.is_empty() { return Uuid::nil(); }
+        let mut local_tags = self.tags.clone();
+        let mut next_order = local_tags.iter().map(|t| t.order).max().unwrap_or(0) + 1;
+        let mut prefix: Vec<Uuid> = vec![];
+        let mut final_id = Uuid::nil();
+        for part in &parts {
+            if let Some(t) = local_tags.iter().find(|t| t.name.as_str() == *part && t.prefix == prefix) {
+                final_id = t.id;
+            } else {
+                let tag = TagDoc {
+                    id: Uuid::new_v4(), name: part.to_string(), prefix: prefix.clone(),
+                    order: next_order, bg_color: None, text_color: None,
+                };
+                next_order += 1;
+                final_id = tag.id;
+                local_tags.push(tag.clone());
+                tag.push_into(&self.db).ok();
+            }
+            prefix.push(final_id);
+        }
+        self.reload();
+        final_id
+    }
+
+    pub(super) fn reorder_tag(&mut self, moved_id: Uuid, delta: i32) {
+        let mut sorted: Vec<Uuid> = self.tags.iter().map(|t| t.id).collect();
+        sorted.sort_by_key(|id| self.tags.iter().find(|t| t.id == *id).map(|t| t.order).unwrap_or(0));
+        if let Some(pos) = sorted.iter().position(|id| *id == moved_id) {
+            let new_pos = (pos as i32 + delta).clamp(0, sorted.len() as i32 - 1) as usize;
+            if new_pos == pos { return; }
+            sorted.remove(pos);
+            sorted.insert(new_pos, moved_id);
+            let docs = TagDoc::all(&self.db).query().unwrap_or_default();
+            for mut doc in docs {
+                if let Some(i) = sorted.iter().position(|id| *id == doc.contents.id) {
+                    doc.contents.order = (i + 1) as u32;
+                    doc.update(&self.db).ok();
+                }
+            }
+            self.reload();
+        }
+    }
+}
+
+// ── eframe::App ───────────────────────────────────────────────────────────────
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if ctx.input(|i| i.key_pressed(egui::Key::Z) && i.modifiers.ctrl && !i.modifiers.shift) {
+            self.undo();
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Z) && i.modifiers.ctrl && i.modifiers.shift) {
+            self.redo();
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(
+            format!("Timeline — {}", self.project_path.display())
+        ));
+
+        // Auto-save filter to active view when it changes
+        if self.filter != self.prev_filter {
+            if let Some(vid) = self.active_view_id {
+                let filter = self.filter.clone();
+                let docs = SavedViewDoc::all(&self.db).query().unwrap_or_default();
+                for mut doc in docs {
+                    if doc.contents.id == vid {
+                        doc.contents.filter = filter.clone();
+                        doc.update(&self.db).ok();
+                        break;
+                    }
+                }
+                // Keep in-memory list in sync so switching views loads current data
+                if let Some(v) = self.saved_views.iter_mut().find(|v| v.id == vid) {
+                    v.filter = filter;
+                }
+            }
+            self.prev_filter = self.filter.clone();
+        }
+
+        self.top_bar(ctx);
+        match self.active_tab {
+            Tab::File => {
+                self.navbar(ctx);
+                self.right_panel(ctx);
+                self.timeline_panel(ctx);
+            }
+            Tab::Tags => self.tags_panel(ctx),
+            Tab::Connections => self.connections_panel(ctx),
+        }
+    }
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+
+pub(super) fn default_project_path() -> PathBuf {
+    let data_path = PathBuf::from("/data/default");
+    if std::fs::create_dir_all(&data_path).is_ok() {
+        return data_path;
+    }
+    std::env::var("HOME")
+        .map(|h| PathBuf::from(h).join("timeline_data"))
+        .unwrap_or_else(|_| PathBuf::from("timeline_data"))
+}
+
+pub(super) fn picker_start_dir() -> PathBuf {
+    let data = PathBuf::from("/data");
+    if data.exists() {
+        data
+    } else {
+        std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("."))
+    }
+}
+
+pub(super) fn fmt_time(t: &chrono::DateTime<chrono::Utc>) -> String {
+    t.format("%Y-%m-%d %H:%M").to_string()
+}
+
+pub(super) const LANE_COLORS: &[Color32] = &[
+    Color32::from_rgb(100, 180, 255),
+    Color32::from_rgb(255, 150, 100),
+    Color32::from_rgb(120, 220, 120),
+    Color32::from_rgb(200, 150, 255),
+    Color32::from_rgb(255, 220,  80),
+    Color32::from_rgb( 80, 200, 200),
+];

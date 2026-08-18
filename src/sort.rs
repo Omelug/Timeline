@@ -63,3 +63,80 @@ pub fn sort_events(events: &[EventDoc]) -> (Vec<Uuid>, HashSet<Uuid>) {
 
     (ordered, conflicts)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+    use crate::model::{EventDoc, InfoPart};
+    use chrono::DateTime;
+
+    fn ev(id: Uuid, before: &[Uuid], after: &[Uuid]) -> EventDoc {
+        EventDoc {
+            info: InfoPart { id, name: id.to_string(), tags: HashSet::new(), description: String::new() },
+            time: None,
+            before: before.iter().copied().collect(),
+            after: after.iter().copied().collect(),
+            sources: HashSet::new(),
+        }
+    }
+
+    #[test]
+    fn linear_chain_ordered_correctly() {
+        let a = Uuid::new_v4(); let b = Uuid::new_v4(); let c = Uuid::new_v4();
+        let events = vec![ev(a, &[b], &[]), ev(b, &[c], &[a]), ev(c, &[], &[b])];
+        let (order, conflicts) = sort_events(&events);
+        assert!(conflicts.is_empty());
+        let pa = order.iter().position(|&id| id == a).unwrap();
+        let pb = order.iter().position(|&id| id == b).unwrap();
+        let pc = order.iter().position(|&id| id == c).unwrap();
+        assert!(pa < pb && pb < pc);
+    }
+
+    #[test]
+    fn cycle_produces_conflict_ids() {
+        let a = Uuid::new_v4(); let b = Uuid::new_v4();
+        let events = vec![ev(a, &[b], &[]), ev(b, &[a], &[])];
+        let (order, conflicts) = sort_events(&events);
+        assert!(order.is_empty());
+        assert!(conflicts.contains(&a) && conflicts.contains(&b));
+    }
+
+    #[test]
+    fn no_edges_no_conflicts() {
+        let a = Uuid::new_v4(); let b = Uuid::new_v4();
+        let (order, conflicts) = sort_events(&[ev(a, &[], &[]), ev(b, &[], &[])]);
+        assert_eq!(order.len(), 2);
+        assert!(conflicts.is_empty());
+    }
+
+    #[test]
+    fn timed_events_ordered_by_timestamp() {
+        let early = Uuid::new_v4(); let late = Uuid::new_v4();
+        let mut e_early = ev(early, &[], &[]); let mut e_late = ev(late, &[], &[]);
+        e_early.time = DateTime::from_timestamp(1000, 0);
+        e_late.time  = DateTime::from_timestamp(2000, 0);
+        let (order, _) = sort_events(&[e_early, e_late]);
+        assert_eq!(order[0], early);
+        assert_eq!(order[1], late);
+    }
+
+    #[test]
+    fn diamond_dag_has_no_conflicts() {
+        // a → b, a → c, b → d, c → d
+        let a = Uuid::new_v4(); let b = Uuid::new_v4();
+        let c = Uuid::new_v4(); let d = Uuid::new_v4();
+        let events = vec![
+            ev(a, &[b, c], &[]),
+            ev(b, &[d], &[a]),
+            ev(c, &[d], &[a]),
+            ev(d, &[], &[b, c]),
+        ];
+        let (order, conflicts) = sort_events(&events);
+        assert!(conflicts.is_empty());
+        assert_eq!(order.len(), 4);
+        let pa = order.iter().position(|&id| id == a).unwrap();
+        let pd = order.iter().position(|&id| id == d).unwrap();
+        assert!(pa < pd);
+    }
+}

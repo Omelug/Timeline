@@ -147,6 +147,8 @@ pub struct FilterState {
     pub source_ids: HashSet<Uuid>, // empty = all sources
     #[serde(default)]
     pub partial_conn_match: bool,  // show connection if ≥2 member events pass filter
+    #[serde(default)]
+    pub graph_horizontal: bool,    // rotate canvas 90°: lanes top→bottom, events left→right
 }
 
 impl FilterState {
