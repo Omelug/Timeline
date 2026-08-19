@@ -1,7 +1,10 @@
 mod app;
 mod db;
 mod filter;
+pub mod keybinds;
 mod model;
+mod plugin;
+mod plugins;
 mod sort;
 
 fn main() -> eframe::Result<()> {

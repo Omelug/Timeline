@@ -38,7 +38,6 @@ impl App {
             self.event_source_search.clear();
             self.ev_src_cursor = None;
         }
-
         let mut do_create_event = false;
         let mut do_create_conn = false;
         let mut do_cancel = false;
@@ -48,7 +47,7 @@ impl App {
         let mut do_add_tag_conn: Option<(Uuid, String)> = None;
         let mut do_delete_event: Option<Uuid> = None;
         let mut do_delete_conn: Option<Uuid> = None;
-        let mut do_add_source: Option<(Uuid, Uuid)> = None;
+        let mut do_add_source_to_event: Option<(Uuid, Uuid)> = None;
 
         SidePanel::right("right_panel").default_width(320.0).show(ctx, |ui| {
             ScrollArea::vertical().show(ui, |ui| {
@@ -73,10 +72,11 @@ impl App {
                     ui.label("Description (markdown):");
                     ui.text_edit_multiline(&mut state.description);
                     ui.separator();
+                    let save_kb = self.keybinds.save.clone();
                     ui.horizontal(|ui| {
-                        if ui.button("Create").clicked() && !state.name.is_empty() {
-                            do_create_event = true;
-                        }
+                        let create = ui.button("Create").clicked()
+                            || (ui.input(|i| save_kb.matches(i)) && !state.name.is_empty());
+                        if create && !state.name.is_empty() { do_create_event = true; }
                         if ui.button("Cancel").clicked() { do_cancel = true; }
                     });
 
@@ -152,10 +152,11 @@ impl App {
                     ui.label("Description (markdown):");
                     ui.text_edit_multiline(&mut state.description);
                     ui.separator();
+                    let save_kb = self.keybinds.save.clone();
                     ui.horizontal(|ui| {
-                        if ui.button("Create").clicked() && !state.name.is_empty() && state.type_id.is_some() {
-                            do_create_conn = true;
-                        }
+                        let create = ui.button("Create").clicked()
+                            || (ui.input(|i| save_kb.matches(i)) && !state.name.is_empty() && state.type_id.is_some());
+                        if create && !state.name.is_empty() && state.type_id.is_some() { do_create_conn = true; }
                         if ui.button("Cancel").clicked() { do_cancel = true; }
                     });
 
@@ -202,22 +203,11 @@ impl App {
                             }
                         });
                     }
-                    ui.add_space(8.0);
-                    ui.separator();
-                    ui.label(egui::RichText::new("Graph orientation:").strong());
-                    ui.horizontal(|ui| {
-                        if ui.selectable_label(!self.filter.graph_horizontal, "↕ Vertical").clicked() {
-                            self.filter.graph_horizontal = false;
-                        }
-                        if ui.selectable_label(self.filter.graph_horizontal, "↔ Horizontal").clicked() {
-                            self.filter.graph_horizontal = true;
-                        }
-                    });
 
                 } else {
                     match self.selected.clone() {
                         Some(Selected::Event(id)) => {
-                            self.show_event_editor(ui, ctx, id, &mut do_save_event, &mut do_delete_event, &mut do_add_tag_event, &mut do_add_source);
+                            self.show_event_editor(ui, ctx, id, &mut do_save_event, &mut do_delete_event, &mut do_add_tag_event, &mut do_add_source_to_event);
                         }
                         Some(Selected::Connection(id)) => {
                             self.show_connection_editor(ui, ctx, id, &mut do_save_conn, &mut do_delete_conn, &mut do_add_tag_conn);
@@ -251,6 +241,7 @@ impl App {
         if do_cancel {
             self.add_event = None;
             self.add_conn = None;
+            self.add_source = None;
         }
         if let Some(id) = do_save_event {
             let name = self.edit_name.clone();
@@ -279,7 +270,7 @@ impl App {
                 self.update_connection(cid, |conn| { conn.info.tags.insert(tid); });
             }
         }
-        if let Some((eid, sid)) = do_add_source {
+        if let Some((eid, sid)) = do_add_source_to_event {
             self.update_event(eid, |ev| { ev.sources.insert(sid); });
         }
         if let Some(id) = do_delete_event { self.delete_event_id(id); }
@@ -299,8 +290,8 @@ impl App {
             ui.text_edit_singleline(&mut self.edit_name);
             ui.label("Description (markdown):");
             ui.text_edit_multiline(&mut self.edit_desc);
-            if ctx.input(|i| i.key_pressed(egui::Key::S) && i.modifiers.ctrl) { *do_save = Some(id); }
-            if ctx.input(|i| i.key_pressed(egui::Key::Delete)) { *do_delete = Some(id); }
+            if ctx.input(|i| self.keybinds.save.matches(i))   { *do_save = Some(id); }
+            if ctx.input(|i| self.keybinds.delete.matches(i)) { *do_delete = Some(id); }
             ui.horizontal(|ui| {
                 if ui.button("Save").clicked() { *do_save = Some(id); }
                 if ui.button("🗑 Delete").clicked() { *do_delete = Some(id); }
@@ -541,8 +532,8 @@ impl App {
             }
             ui.label("Description (markdown):");
             ui.text_edit_multiline(&mut self.edit_desc);
-            if ctx.input(|i| i.key_pressed(egui::Key::S) && i.modifiers.ctrl) { *do_save = Some(id); }
-            if ctx.input(|i| i.key_pressed(egui::Key::Delete)) { *do_delete = Some(id); }
+            if ctx.input(|i| self.keybinds.save.matches(i))   { *do_save = Some(id); }
+            if ctx.input(|i| self.keybinds.delete.matches(i)) { *do_delete = Some(id); }
             ui.horizontal(|ui| {
                 if ui.button("Save").clicked() { *do_save = Some(id); }
                 if ui.button("🗑 Delete").clicked() { *do_delete = Some(id); }

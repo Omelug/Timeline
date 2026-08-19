@@ -15,6 +15,7 @@ dependencies = [
  "regex",
  "rfd",
  "serde",
+ "serde_json",
  "uuid",
 ]
 

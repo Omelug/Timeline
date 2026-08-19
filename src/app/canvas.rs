@@ -231,7 +231,9 @@ impl App {
             let (pos, angle) = if horiz {
                 (egui::pos2(origin.x + header - 4.0, origin.y + pad + cs as f32 * slot_gap + node_r), 0.0)
             } else {
-                (egui::pos2(slot_center(cs), origin.y + header - 4.0), -std::f32::consts::FRAC_PI_2)
+                let text_w = galley.size().x;
+                let text_h = galley.size().y;
+                (egui::pos2(slot_center(cs) - text_h / 2.0, origin.y + header / 2.0 + text_w / 2.0), -std::f32::consts::FRAC_PI_2)
             };
             // clickable header rect
             let hdr_rect = if horiz {
@@ -257,7 +259,6 @@ impl App {
                     self.selected = Some(Selected::Connection(conn_id));
                     self.add_event = None;
                     self.add_conn = None;
-                    self.show_views = false;
                 }
             }
 
@@ -299,6 +300,23 @@ impl App {
         } else {
             origin.x + pad + num_slots as f32 * slot_gap + label_gap
         };
+
+        // Separator between lane area and label area
+        if n_events > 0 {
+            if horiz {
+                painter.line_segment(
+                    [egui::pos2(origin.x + header, text_anchor - 3.0),
+                     egui::pos2(origin.x + header + n_events as f32 * step, text_anchor - 3.0)],
+                    egui::Stroke::new(0.5, Color32::from_gray(50)),
+                );
+            } else {
+                painter.line_segment(
+                    [egui::pos2(text_anchor - 3.0, origin.y + header),
+                     egui::pos2(text_anchor - 3.0, origin.y + header + n_events as f32 * step)],
+                    egui::Stroke::new(0.5, Color32::from_gray(50)),
+                );
+            }
+        }
 
         // ── Event nodes + labels ──────────────────────────────────────────────
         for (row, ev) in timeline_events.iter().enumerate() {
@@ -345,30 +363,39 @@ impl App {
                     egui::Stroke::new(2.0, Color32::LIGHT_BLUE));
             }
 
-            // Label
+            // Label — vertical (rotated) in horizontal layout to avoid overlap
             let text_color = if is_dim { Color32::from_gray(120) } else { Color32::WHITE };
-            let label_pos = if horiz {
-                egui::pos2(node_pos.x - 7.0, text_anchor)
-            } else {
-                egui::pos2(text_anchor, node_pos.y - 7.0)
-            };
             let galley = painter.ctx().fonts(|f| f.layout_no_wrap(
                 ev.info.name.clone(), FontId::proportional(14.0), text_color,
             ));
             let text_size = galley.size();
-            painter.galley(label_pos, galley, text_color);
+            let (label_pos, label_angle) = if horiz {
+                // +π/2 = text goes downward from separator, long names extend down not up
+                (egui::pos2(node_pos.x - text_size.y / 2.0, text_anchor), std::f32::consts::FRAC_PI_2)
+            } else {
+                (egui::pos2(text_anchor, node_pos.y - 7.0), 0.0)
+            };
+            let mut ts = egui::epaint::TextShape::new(label_pos, galley, text_color);
+            ts.angle = label_angle;
+            painter.add(ts);
 
             // Click: node circle OR text label
             let ev_id = ev.info.id;
             if let Some(pos) = click {
                 let on_node = (pos - node_pos).length() < node_r + 6.0;
-                let label_rect = egui::Rect::from_min_size(label_pos, text_size);
+                let label_rect = if horiz {
+                    egui::Rect::from_min_size(
+                        egui::pos2(node_pos.x - text_size.y / 2.0, text_anchor),
+                        egui::vec2(text_size.y, text_size.x),
+                    )
+                } else {
+                    egui::Rect::from_min_size(label_pos, text_size)
+                };
                 let on_label = label_rect.contains(pos);
                 if on_node || on_label {
                     self.selected = Some(Selected::Event(ev_id));
                     self.add_event = None;
                     self.add_conn = None;
-                    self.show_views = false;
                 }
             }
         }

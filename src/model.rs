@@ -121,6 +121,8 @@ impl ConnectionDoc {
 pub struct SourceDoc {
     pub id: Uuid,
     pub name: String,
+    #[serde(default)]
+    pub source_id: Option<String>, // external identifier used by plugins
     pub last_synced: Option<DateTime<Utc>>,
     pub default_folder: Option<String>,
 }
@@ -130,6 +132,7 @@ impl SourceDoc {
         Self {
             id: Uuid::new_v4(),
             name: "Local".into(),
+            source_id: None,
             last_synced: None,
             default_folder: None,
         }

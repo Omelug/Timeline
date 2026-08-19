@@ -11,7 +11,9 @@ use uuid::Uuid;
 use crate::{
     db,
     filter::{connection_visible, event_visible},
+    keybinds::KeybindsConfig,
     model::*,
+    plugin::ImportData,
     sort::sort_events,
 };
 
@@ -19,7 +21,11 @@ mod canvas;
 mod connections;
 mod navbar;
 mod right_panel;
+pub mod scenarios;
+mod settings;
+mod sources_panel;
 mod tags;
+mod test_panel;
 mod top_bar;
 #[cfg(test)]
 mod tests;
@@ -32,6 +38,7 @@ pub(super) enum Tab {
     File,
     Tags,
     Connections,
+    Sources,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -95,6 +102,25 @@ impl AddConnection {
     }
 }
 
+pub(super) struct AddSource {
+    pub name: String,
+    pub source_id: String,
+}
+
+impl Default for AddSource {
+    fn default() -> Self {
+        Self { name: String::new(), source_id: String::new() }
+    }
+}
+
+pub(super) struct TestRunner {
+    pub scenario_idx: usize,
+    pub step_idx: usize,
+    // None = not run, Some(Ok(())) = pass, Some(Err(msg)) = fail
+    pub results: Vec<Option<Result<(), String>>>,
+    pub original_path: PathBuf, // restored when test panel closes
+}
+
 // ── App ───────────────────────────────────────────────────────────────────────
 
 pub struct App {
@@ -117,6 +143,12 @@ pub struct App {
 
     pub(super) add_event: Option<AddEvent>,
     pub(super) add_conn: Option<AddConnection>,
+    pub(super) add_source: Option<AddSource>,
+    pub(super) selected_source: Option<Uuid>,
+    pub(super) last_selected_source: Option<Uuid>,
+    pub(super) edit_source_id: String,
+    pub(super) import_msg: String,
+    pub(super) show_views: bool,
 
     pub(super) edit_name: String,
     pub(super) edit_desc: String,
@@ -134,10 +166,8 @@ pub struct App {
     pub(super) ev_src_cursor: Option<usize>,
     pub(super) last_selected: Option<Selected>,
 
-    pub(super) show_views: bool,
     pub(super) new_view_name: String,
     pub(super) add_conn_type_name: String,
-    pub(super) add_source_name: String,
     pub(super) project_path: PathBuf,
 
     pub(super) active_tab: Tab,
@@ -160,6 +190,13 @@ pub struct App {
 
     pub(super) active_view_id: Option<Uuid>,
     pub(super) prev_filter: FilterState,
+
+    pub(super) show_test_panel: bool,
+    pub(super) test_runner: Option<TestRunner>,
+
+    pub(super) keybinds: KeybindsConfig,
+    pub(super) show_settings: bool,
+    pub(super) settings_capturing: Option<String>,
 }
 
 impl App {
@@ -170,6 +207,7 @@ impl App {
         let db = db::open_at(&path).expect("failed to open database");
         let local_source_id = Self::ensure_local_source(&db);
         Self::ensure_default_conn_type(&db);
+        let keybinds = Self::load_keybinds(&path);
 
         let mut app = Self {
             db,
@@ -188,6 +226,12 @@ impl App {
             local_source_id,
             add_event: None,
             add_conn: None,
+            add_source: None,
+            selected_source: None,
+            last_selected_source: None,
+            edit_source_id: String::new(),
+            import_msg: String::new(),
+            show_views: false,
             edit_name: String::new(),
             edit_desc: String::new(),
             edit_date: chrono::Utc::now().date_naive(),
@@ -203,10 +247,8 @@ impl App {
             event_source_search: String::new(),
             ev_src_cursor: None,
             last_selected: None,
-            show_views: false,
             new_view_name: String::new(),
             add_conn_type_name: String::new(),
-            add_source_name: String::new(),
             active_tab: Tab::File,
             tag_search: String::new(),
             edit_tag_input: String::new(),
@@ -224,6 +266,11 @@ impl App {
             redo_stack: Vec::new(),
             active_view_id: None,
             prev_filter: FilterState::show_all(),
+            show_test_panel: false,
+            test_runner: None,
+            keybinds,
+            show_settings: false,
+            settings_capturing: None,
         };
         app.reload();
         app
@@ -244,6 +291,10 @@ impl App {
                 self.selected = None;
                 self.add_event = None;
                 self.add_conn = None;
+                self.add_source = None;
+                self.selected_source = None;
+                self.show_views = false;
+                self.import_msg.clear();
                 self.active_view_id = None;
                 self.reload();
             }
@@ -294,12 +345,6 @@ impl App {
         self.ordered_ids = ordered;
         self.conflict_ids = conflicts;
     }
-
-    // ── Read-only accessors (usable in tests without field visibility) ────────
-
-    pub fn events(&self) -> &[EventDoc] { &self.events }
-    pub fn connections(&self) -> &[ConnectionDoc] { &self.connections }
-    pub fn conn_types(&self) -> &[ConnectionTypeDoc] { &self.conn_types }
 
     // ── Mutation actions (logic, no egui dependency) ──────────────────────────
 
@@ -482,6 +527,117 @@ impl App {
         final_id
     }
 
+    pub fn import_from_plugin(&mut self, data: ImportData) -> (usize, usize) {
+        // find or create source by source_id
+        let source_doc = self.sources.iter()
+            .find(|s| s.source_id.as_deref() == Some(&data.source_id))
+            .cloned()
+            .unwrap_or_else(|| {
+                let s = SourceDoc {
+                    id: Uuid::new_v4(),
+                    name: data.source_name.clone(),
+                    source_id: Some(data.source_id.clone()),
+                    last_synced: None,
+                    default_folder: None,
+                };
+                let copy = s.clone();
+                s.push_into(&self.db).ok();
+                copy
+            });
+        // update last_synced
+        let now = chrono::Utc::now();
+        let docs = SourceDoc::all(&self.db).query().unwrap_or_default();
+        for mut doc in docs {
+            if doc.contents.id == source_doc.id {
+                doc.contents.last_synced = Some(now);
+                doc.update(&self.db).ok();
+                break;
+            }
+        }
+        self.reload();
+
+        let mut events_added = 0;
+        for ev_import in data.events {
+            let mut ev = EventDoc::new(ev_import.name, source_doc.id);
+            ev.time = ev_import.time;
+            for tag_path in ev_import.tags {
+                let tid = self.find_or_create_tag(&tag_path);
+                if tid != Uuid::nil() { ev.info.tags.insert(tid); }
+            }
+            ev.push_into(&self.db).ok();
+            events_added += 1;
+        }
+
+        let mut connections_added = 0;
+        if let Some(ct) = self.conn_types.first().cloned() {
+            for conn_import in data.connections {
+                let mut conn = ConnectionDoc::new(conn_import.name, ct.id);
+                for tag_path in conn_import.tags {
+                    let tid = self.find_or_create_tag(&tag_path);
+                    if tid != Uuid::nil() { conn.info.tags.insert(tid); }
+                }
+                conn.push_into(&self.db).ok();
+                connections_added += 1;
+            }
+        }
+
+        self.reload();
+        (events_added, connections_added)
+    }
+
+    pub(super) fn load_keybinds(path: &std::path::Path) -> KeybindsConfig {
+        let p = path.join("keybinds.json");
+        std::fs::read_to_string(&p)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn save_keybinds(&self) {
+        let p = self.project_path.join("keybinds.json");
+        if let Ok(json) = serde_json::to_string_pretty(&self.keybinds) {
+            std::fs::write(p, json).ok();
+        }
+    }
+
+    /// Switch the app to a fresh temp DB for scenario `idx`, saving the current path.
+    pub(super) fn open_test_scenario(&mut self, idx: usize) {
+        let original_path = self.test_runner.as_ref()
+            .map(|r| r.original_path.clone())
+            .unwrap_or_else(|| self.project_path.clone());
+
+        let temp_path = std::env::temp_dir().join(format!("timeline_test_{idx}"));
+        let _ = std::fs::remove_dir_all(&temp_path);
+        self.open_project(temp_path);
+
+        let steps = scenarios::ALL.get(idx).map(|s| s.steps.len()).unwrap_or(0);
+        self.test_runner = Some(TestRunner {
+            scenario_idx: idx,
+            step_idx: 0,
+            results: vec![None; steps],
+            original_path,
+        });
+    }
+
+    /// Restore the original project and close the test panel.
+    pub(super) fn close_test_panel(&mut self) {
+        if let Some(runner) = self.test_runner.take() {
+            self.open_project(runner.original_path);
+        }
+        self.show_test_panel = false;
+    }
+
+    pub fn clear_test_data(&mut self) {
+        let event_docs = EventDoc::all(&self.db).query().unwrap_or_default();
+        for doc in event_docs { doc.delete(&self.db).ok(); }
+        let conn_docs = ConnectionDoc::all(&self.db).query().unwrap_or_default();
+        for doc in conn_docs { doc.delete(&self.db).ok(); }
+        let tag_docs = TagDoc::all(&self.db).query().unwrap_or_default();
+        for doc in tag_docs { doc.delete(&self.db).ok(); }
+        self.selected = None;
+        self.reload();
+    }
+
     pub(super) fn reorder_tag(&mut self, moved_id: Uuid, delta: i32) {
         let mut sorted: Vec<Uuid> = self.tags.iter().map(|t| t.id).collect();
         sorted.sort_by_key(|id| self.tags.iter().find(|t| t.id == *id).map(|t| t.order).unwrap_or(0));
@@ -502,15 +658,27 @@ impl App {
     }
 }
 
+#[cfg(test)]
+impl App {
+    pub fn events(&self) -> &[EventDoc] { &self.events }
+    pub fn connections(&self) -> &[ConnectionDoc] { &self.connections }
+    pub fn conn_types(&self) -> &[ConnectionTypeDoc] { &self.conn_types }
+}
+
 // ── eframe::App ───────────────────────────────────────────────────────────────
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if ctx.input(|i| i.key_pressed(egui::Key::Z) && i.modifiers.ctrl && !i.modifiers.shift) {
-            self.undo();
-        }
-        if ctx.input(|i| i.key_pressed(egui::Key::Z) && i.modifiers.ctrl && i.modifiers.shift) {
-            self.redo();
+        let (do_undo, do_redo, do_test_panel) = ctx.input(|i| (
+            self.keybinds.undo.matches(i),
+            self.keybinds.redo.matches(i),
+            self.keybinds.test_panel.matches(i),
+        ));
+        if do_undo { self.undo(); }
+        if do_redo { self.redo(); }
+        if do_test_panel {
+            if self.show_test_panel { self.close_test_panel(); }
+            else { self.show_test_panel = true; }
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(
             format!("Timeline — {}", self.project_path.display())
@@ -537,6 +705,8 @@ impl eframe::App for App {
         }
 
         self.top_bar(ctx);
+        if self.show_test_panel { self.test_panel(ctx); }
+        if self.show_settings   { self.settings_window(ctx); }
         match self.active_tab {
             Tab::File => {
                 self.navbar(ctx);
@@ -545,6 +715,7 @@ impl eframe::App for App {
             }
             Tab::Tags => self.tags_panel(ctx),
             Tab::Connections => self.connections_panel(ctx),
+            Tab::Sources => self.sources_panel(ctx),
         }
     }
 }

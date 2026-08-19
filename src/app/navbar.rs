@@ -4,8 +4,14 @@ type EvRow = (Uuid, String, bool, bool, Option<[u8; 3]>, Option<[u8; 3]>);
 
 impl App {
     pub(super) fn navbar(&mut self, ctx: &egui::Context) {
+        // Same sort as canvas visualization: by time, None last, then name
         let mut sorted_events = self.events.clone();
-        sorted_events.sort_by_key(|e| (e.time.is_none(), e.time));
+        sorted_events.sort_by(|a, b| match (a.time, b.time) {
+            (Some(ta), Some(tb)) => ta.cmp(&tb),
+            (Some(_), None)      => std::cmp::Ordering::Less,
+            (None, Some(_))      => std::cmp::Ordering::Greater,
+            (None, None)         => a.info.name.cmp(&b.info.name),
+        });
         let all_events: Vec<EvRow> = sorted_events.iter()
             .map(|e| {
                 let tags = &self.tags;
@@ -55,15 +61,34 @@ impl App {
                 if ui.selectable_label(self.filter.partial_conn_match, "partial").clicked() {
                     self.filter.partial_conn_match = !self.filter.partial_conn_match;
                 }
+                ui.separator();
+                if ui.selectable_label(!self.filter.graph_horizontal, "↕").on_hover_text("Vertical layout").clicked() {
+                    self.filter.graph_horizontal = false;
+                }
+                if ui.selectable_label(self.filter.graph_horizontal, "↔").on_hover_text("Horizontal layout").clicked() {
+                    self.filter.graph_horizontal = true;
+                }
             });
             ui.separator();
 
-            ui.label(egui::RichText::new("Sources").strong());
+            // ── Sources ───────────────────────────────────────────────────────
+            ui.strong("Sources");
             let all_shown = self.filter.source_ids.is_empty() && !self.all_sources_unchecked;
             let mut toggle: Option<(Uuid, bool)> = None;
             for (sid, sname) in &sources {
                 let mut shown = all_shown || self.filter.source_ids.contains(sid);
-                if ui.checkbox(&mut shown, sname).changed() { toggle = Some((*sid, shown)); }
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut shown, "").changed() { toggle = Some((*sid, shown)); }
+                    let is_sel = self.selected_source == Some(*sid);
+                    if ui.selectable_label(is_sel, sname).clicked() {
+                        self.selected_source = Some(*sid);
+                        self.selected = None;
+                        self.add_event = None;
+                        self.add_conn = None;
+                        self.add_source = None;
+                        self.show_views = false;
+                    }
+                });
             }
             if let Some((sid, shown)) = toggle {
                 if shown {
@@ -81,30 +106,24 @@ impl App {
                     self.all_sources_unchecked = self.filter.source_ids.is_empty();
                 }
             }
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.add_source_name)
-                    .hint_text("New source…").desired_width(120.0));
-                if ui.small_button("+").clicked() && !self.add_source_name.is_empty() {
-                    let id = Uuid::new_v4();
-                    let name = std::mem::take(&mut self.add_source_name);
-                    SourceDoc { id, name, last_synced: None, default_folder: None }
-                        .push_into(&self.db).ok();
-                    self.reload();
-                }
-            });
             ui.separator();
 
-            ScrollArea::vertical().show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.strong("Events");
-                    if ui.small_button("+").clicked() {
-                        self.add_event = Some(AddEvent::default());
-                        self.add_conn = None;
-                        self.selected = None;
-                        self.show_views = false;
-                        self.request_name_focus = true;
-                    }
-                });
+            // ── Events (max 50% of remaining panel height) ────────────────────
+            let half = (ui.available_height() / 2.0).max(60.0);
+
+            ui.horizontal(|ui| {
+                ui.strong("Events");
+                if ui.small_button("+").clicked() {
+                    self.add_event = Some(AddEvent::default());
+                    self.add_conn = None;
+                    self.add_source = None;
+                    self.selected = None;
+                    self.selected_source = None;
+                    self.show_views = false;
+                    self.request_name_focus = true;
+                }
+            });
+            ScrollArea::vertical().max_height(half - 24.0).id_salt("events_scroll").show(ui, |ui| {
                 for (id, name, is_unplaced, is_conflict, bg, tc) in &all_events {
                     let prefix = if *is_unplaced { "○ " } else { "● " };
                     let mut rich = egui::RichText::new(format!("{prefix}{name}"));
@@ -121,22 +140,31 @@ impl App {
                         self.selected = Some(Selected::Event(*id));
                         self.add_event = None;
                         self.add_conn = None;
+                        self.add_source = None;
+                        self.selected_source = None;
                         self.show_views = false;
                     }
                 }
+            });
 
-                ui.add_space(6.0);
+            ui.add_space(4.0);
 
-                ui.horizontal(|ui| {
-                    ui.strong("Connections");
-                    if ui.small_button("+").clicked() {
-                        self.add_conn = Some(AddConnection::new(self.conn_types.first().map(|t| t.id)));
-                        self.add_event = None;
-                        self.selected = None;
-                        self.show_views = false;
-                        self.request_name_focus = true;
-                    }
-                });
+            // ── Connections (max 50% of panel) ────────────────────────────────
+            let half2 = (ui.available_height() / 2.0).max(60.0);
+
+            ui.horizontal(|ui| {
+                ui.strong("Connections");
+                if ui.small_button("+").clicked() {
+                    self.add_conn = Some(AddConnection::new(self.conn_types.first().map(|t| t.id)));
+                    self.add_event = None;
+                    self.add_source = None;
+                    self.selected = None;
+                    self.selected_source = None;
+                    self.show_views = false;
+                    self.request_name_focus = true;
+                }
+            });
+            ScrollArea::vertical().max_height(half2 - 24.0).id_salt("conns_scroll").show(ui, |ui| {
                 for (id, name, is_sparse) in &all_conns {
                     let prefix = if *is_sparse { "⋯ " } else { "↔ " };
                     let sel = self.selected == Some(Selected::Connection(*id));
@@ -145,46 +173,50 @@ impl App {
                         self.selected = Some(Selected::Connection(*id));
                         self.add_event = None;
                         self.add_conn = None;
+                        self.add_source = None;
+                        self.selected_source = None;
                         self.show_views = false;
                     }
                 }
+            });
 
-                if !ctx.memory(|m| m.focused().is_some()) {
-                    let down = ctx.input(|i| i.key_pressed(egui::Key::ArrowDown));
-                    let up   = ctx.input(|i| i.key_pressed(egui::Key::ArrowUp));
-                    if down || up {
-                        match self.selected.clone() {
-                            Some(Selected::Event(id)) => {
-                                if let Some(pos) = all_events.iter().position(|(eid, ..)| *eid == id) {
-                                    let next = if down { (pos + 1).min(all_events.len().saturating_sub(1)) }
-                                               else   { pos.saturating_sub(1) };
-                                    if next != pos {
-                                        self.selected = Some(Selected::Event(all_events[next].0));
-                                        self.last_selected = None;
-                                    }
+            // ── Arrow-key navigation ──────────────────────────────────────────
+            if !ctx.memory(|m| m.focused().is_some()) {
+                let down = ctx.input(|i| i.key_pressed(egui::Key::ArrowDown));
+                let up   = ctx.input(|i| i.key_pressed(egui::Key::ArrowUp));
+                if down || up {
+                    match self.selected.clone() {
+                        Some(Selected::Event(id)) => {
+                            if let Some(pos) = all_events.iter().position(|(eid, ..)| *eid == id) {
+                                let next = if down { (pos + 1).min(all_events.len().saturating_sub(1)) }
+                                           else   { pos.saturating_sub(1) };
+                                if next != pos {
+                                    self.selected = Some(Selected::Event(all_events[next].0));
+                                    self.last_selected = None;
                                 }
                             }
-                            Some(Selected::Connection(id)) => {
-                                if let Some(pos) = all_conns.iter().position(|(cid, ..)| *cid == id) {
-                                    let next = if down { (pos + 1).min(all_conns.len().saturating_sub(1)) }
-                                               else   { pos.saturating_sub(1) };
-                                    if next != pos {
-                                        self.selected = Some(Selected::Connection(all_conns[next].0));
-                                        self.last_selected = None;
-                                    }
+                        }
+                        Some(Selected::Connection(id)) => {
+                            if let Some(pos) = all_conns.iter().position(|(cid, ..)| *cid == id) {
+                                let next = if down { (pos + 1).min(all_conns.len().saturating_sub(1)) }
+                                           else   { pos.saturating_sub(1) };
+                                if next != pos {
+                                    self.selected = Some(Selected::Connection(all_conns[next].0));
+                                    self.last_selected = None;
                                 }
                             }
-                            None => {
-                                if down {
-                                    if let Some((id, ..)) = all_events.first() {
-                                        self.selected = Some(Selected::Event(*id));
-                                    }
+                        }
+                        None => {
+                            if down {
+                                if let Some((id, ..)) = all_events.first() {
+                                    self.selected = Some(Selected::Event(*id));
                                 }
                             }
                         }
                     }
                 }
-            });
+            }
         });
+
     }
 }

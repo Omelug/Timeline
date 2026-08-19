@@ -4,9 +4,14 @@ impl App {
     pub(super) fn top_bar(&mut self, ctx: &egui::Context) {
         TopBottomPanel::top("top").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                let proj_name = self.project_path.file_name()
-                    .and_then(|n| n.to_str()).unwrap_or("?");
-                ui.strong(format!("📁 {proj_name}"));
+                if let Some(runner) = &self.test_runner {
+                    let sname = scenarios::ALL.get(runner.scenario_idx).map(|s| s.name).unwrap_or("?");
+                    ui.strong(format!("[TEST] {sname}"));
+                } else {
+                    let proj_name = self.project_path.file_name()
+                        .and_then(|n| n.to_str()).unwrap_or("?");
+                    ui.strong(format!("📁 {proj_name}"));
+                }
                 if ui.button("Open Project…").clicked() {
                     let start = self.project_path.parent()
                         .map(PathBuf::from)
@@ -18,7 +23,7 @@ impl App {
                     }
                 }
                 ui.separator();
-                for (label, tab) in [("File", Tab::File), ("Tags", Tab::Tags), ("Connections", Tab::Connections)] {
+                for (label, tab) in [("File", Tab::File), ("Tags", Tab::Tags), ("Connections", Tab::Connections), ("Sources", Tab::Sources)] {
                     if ui.selectable_label(self.active_tab == tab, label).clicked() {
                         self.active_tab = tab;
                     }
@@ -29,9 +34,16 @@ impl App {
                         self.show_views = !self.show_views;
                         self.add_event = None;
                         self.add_conn = None;
+                        self.add_source = None;
                         self.selected = None;
+                        self.selected_source = None;
                     }
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.selectable_label(self.show_settings, "⚙").on_hover_text("Settings").clicked() {
+                        self.show_settings = !self.show_settings;
+                    }
+                });
             });
         });
     }
