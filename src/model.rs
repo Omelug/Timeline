@@ -125,6 +125,8 @@ pub struct SourceDoc {
     pub source_id: Option<String>, // external identifier used by plugins
     pub last_synced: Option<DateTime<Utc>>,
     pub default_folder: Option<String>,
+    #[serde(default)]
+    pub tags: HashSet<Uuid>,
 }
 
 impl SourceDoc {
@@ -135,6 +137,7 @@ impl SourceDoc {
             source_id: None,
             last_synced: None,
             default_folder: None,
+            tags: HashSet::new(),
         }
     }
 }

@@ -5,6 +5,7 @@ pub struct TxtPlugin;
 
 impl SourcePlugin for TxtPlugin {
     fn name(&self) -> &str { "Text timestamps" }
+    fn plugin_id(&self) -> &str { "txt_source" }
     fn description(&self) -> &str { "Import events and connections from a text file with timestamps" }
     fn readme(&self) -> &str { include_str!("../../plugins/txt_source/README.md") }
     fn file_extensions(&self) -> &[&str] { &["txt"] }
@@ -41,7 +42,7 @@ impl SourcePlugin for TxtPlugin {
                 let name = parts.first().copied().unwrap_or("").trim().to_string();
                 if name.is_empty() { continue; }
                 let tags = parse_tags(parts.get(2).copied().unwrap_or(""));
-                connections.push(ConnectionImport { name, tags });
+                connections.push(ConnectionImport { name, tags, event_names: vec![] });
             }
         }
 

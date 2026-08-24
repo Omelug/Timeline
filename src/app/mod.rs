@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use bonsaidb::{core::schema::SerializedCollection, local::Database};
@@ -197,6 +197,9 @@ pub struct App {
     pub(super) keybinds: KeybindsConfig,
     pub(super) show_settings: bool,
     pub(super) settings_capturing: Option<String>,
+
+    pub(super) plugin_settings: HashMap<String, String>, // persisted per-project
+    pub(super) url_import_inputs: HashMap<String, String>, // transient, keyed by plugin_id
 }
 
 impl App {
@@ -208,6 +211,7 @@ impl App {
         let local_source_id = Self::ensure_local_source(&db);
         Self::ensure_default_conn_type(&db);
         let keybinds = Self::load_keybinds(&path);
+        let plugin_settings = Self::load_plugin_settings(&path);
 
         let mut app = Self {
             db,
@@ -271,6 +275,8 @@ impl App {
             keybinds,
             show_settings: false,
             settings_capturing: None,
+            plugin_settings,
+            url_import_inputs: HashMap::new(),
         };
         app.reload();
         app
@@ -288,6 +294,7 @@ impl App {
                 self.project_path = path;
                 self.local_source_id = Self::ensure_local_source(&self.db);
                 Self::ensure_default_conn_type(&self.db);
+                self.plugin_settings = Self::load_plugin_settings(&self.project_path);
                 self.selected = None;
                 self.add_event = None;
                 self.add_conn = None;
@@ -527,8 +534,7 @@ impl App {
         final_id
     }
 
-    pub fn import_from_plugin(&mut self, data: ImportData) -> (usize, usize) {
-        // find or create source by source_id
+    pub fn import_from_plugin(&mut self, data: ImportData, plugin_id: Option<&str>) -> (usize, usize) {
         let source_doc = self.sources.iter()
             .find(|s| s.source_id.as_deref() == Some(&data.source_id))
             .cloned()
@@ -539,45 +545,130 @@ impl App {
                     source_id: Some(data.source_id.clone()),
                     last_synced: None,
                     default_folder: None,
+                    tags: HashSet::new(),
                 };
                 let copy = s.clone();
                 s.push_into(&self.db).ok();
                 copy
             });
-        // update last_synced
+
         let now = chrono::Utc::now();
+        let plugin_tag = plugin_id.map(|pid| self.find_or_create_tag(&format!("plugin::{pid}")));
+
         let docs = SourceDoc::all(&self.db).query().unwrap_or_default();
         for mut doc in docs {
             if doc.contents.id == source_doc.id {
                 doc.contents.last_synced = Some(now);
+                if let Some(tid) = plugin_tag { if tid != Uuid::nil() { doc.contents.tags.insert(tid); } }
                 doc.update(&self.db).ok();
                 break;
             }
         }
         self.reload();
 
+        let mut name_to_uuid: HashMap<String, Uuid> = HashMap::new();
         let mut events_added = 0;
         for ev_import in data.events {
-            let mut ev = EventDoc::new(ev_import.name, source_doc.id);
+            let mut ev = EventDoc::new(ev_import.name.clone(), source_doc.id);
             ev.time = ev_import.time;
-            for tag_path in ev_import.tags {
-                let tid = self.find_or_create_tag(&tag_path);
+            for tag_path in &ev_import.tags {
+                let tid = self.find_or_create_tag(tag_path);
                 if tid != Uuid::nil() { ev.info.tags.insert(tid); }
             }
+            name_to_uuid.insert(ev_import.name, ev.info.id);
             ev.push_into(&self.db).ok();
             events_added += 1;
         }
 
         let mut connections_added = 0;
         if let Some(ct) = self.conn_types.first().cloned() {
-            for conn_import in data.connections {
-                let mut conn = ConnectionDoc::new(conn_import.name, ct.id);
-                for tag_path in conn_import.tags {
-                    let tid = self.find_or_create_tag(&tag_path);
+            for ci in data.connections {
+                let mut conn = ConnectionDoc::new(ci.name, ct.id);
+                for tag_path in &ci.tags {
+                    let tid = self.find_or_create_tag(tag_path);
                     if tid != Uuid::nil() { conn.info.tags.insert(tid); }
+                }
+                for ev_name in &ci.event_names {
+                    if let Some(&uid) = name_to_uuid.get(ev_name) { conn.events.insert(uid); }
                 }
                 conn.push_into(&self.db).ok();
                 connections_added += 1;
+            }
+        }
+
+        self.reload();
+        (events_added, connections_added)
+    }
+
+    // Multi-source import (e.g. YouTube: one ImportData per author).
+    // Two-pass so connections can cross-reference events from different sources.
+    pub fn import_from_plugin_multi(&mut self, all_data: Vec<ImportData>, plugin_id: &str) -> (usize, usize) {
+        let plugin_tag = self.find_or_create_tag(&format!("plugin::{plugin_id}"));
+
+        let mut name_to_uuid: HashMap<String, Uuid> = HashMap::new();
+        let mut source_ids: Vec<Uuid> = Vec::new();
+        let mut events_added = 0;
+
+        for data in &all_data {
+            let existing = self.sources.iter()
+                .find(|s| s.source_id.as_deref() == Some(&data.source_id))
+                .map(|s| s.id);
+            let source_id = existing.unwrap_or_else(|| {
+                let s = SourceDoc {
+                    id: Uuid::new_v4(),
+                    name: data.source_name.clone(),
+                    source_id: Some(data.source_id.clone()),
+                    last_synced: None,
+                    default_folder: None,
+                    tags: HashSet::new(),
+                };
+                let id = s.id;
+                s.push_into(&self.db).ok();
+                id
+            });
+            source_ids.push(source_id);
+
+            for ev in &data.events {
+                let mut doc = EventDoc::new(ev.name.clone(), source_id);
+                doc.time = ev.time;
+                for tag_path in &ev.tags {
+                    let tid = self.find_or_create_tag(tag_path); // internally calls reload
+                    if tid != Uuid::nil() { doc.info.tags.insert(tid); }
+                }
+                name_to_uuid.insert(ev.name.clone(), doc.info.id);
+                doc.push_into(&self.db).ok();
+                events_added += 1;
+            }
+        }
+
+        // Stamp plugin tag + last_synced on all created/found sources
+        let now = chrono::Utc::now();
+        let db_docs = SourceDoc::all(&self.db).query().unwrap_or_default();
+        for mut doc in db_docs {
+            if source_ids.contains(&doc.contents.id) {
+                if plugin_tag != Uuid::nil() { doc.contents.tags.insert(plugin_tag); }
+                doc.contents.last_synced = Some(now);
+                doc.update(&self.db).ok();
+            }
+        }
+        self.reload();
+
+        // Pass 2: connections — can reference events from any source via name_to_uuid
+        let mut connections_added = 0;
+        if let Some(ct) = self.conn_types.first().cloned() {
+            for data in &all_data {
+                for ci in &data.connections {
+                    let mut conn = ConnectionDoc::new(ci.name.clone(), ct.id);
+                    for tag_path in &ci.tags {
+                        let tid = self.find_or_create_tag(tag_path);
+                        if tid != Uuid::nil() { conn.info.tags.insert(tid); }
+                    }
+                    for ev_name in &ci.event_names {
+                        if let Some(&uid) = name_to_uuid.get(ev_name) { conn.events.insert(uid); }
+                    }
+                    conn.push_into(&self.db).ok();
+                    connections_added += 1;
+                }
             }
         }
 
@@ -596,6 +687,21 @@ impl App {
     pub(super) fn save_keybinds(&self) {
         let p = self.project_path.join("keybinds.json");
         if let Ok(json) = serde_json::to_string_pretty(&self.keybinds) {
+            std::fs::write(p, json).ok();
+        }
+    }
+
+    pub(super) fn load_plugin_settings(path: &std::path::Path) -> HashMap<String, String> {
+        let p = path.join("plugin_settings.json");
+        std::fs::read_to_string(&p)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn save_plugin_settings(&self) {
+        let p = self.project_path.join("plugin_settings.json");
+        if let Ok(json) = serde_json::to_string_pretty(&self.plugin_settings) {
             std::fs::write(p, json).ok();
         }
     }

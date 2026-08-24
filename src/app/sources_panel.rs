@@ -1,4 +1,5 @@
 use super::*;
+use crate::plugin::ImportKind;
 use crate::plugins;
 
 impl App {
@@ -8,8 +9,11 @@ impl App {
         let mut do_create_source = false;
         let mut do_save_source: Option<Uuid> = None;
         let mut do_delete_source: Option<Uuid> = None;
-        // (plugin_name, path) — resolved after panel
-        let mut do_import: Option<(String, std::path::PathBuf)> = None;
+        let mut do_add_source_tag: Option<(Uuid, String)> = None;
+        let mut do_remove_source_tag: Option<(Uuid, Uuid)> = None;
+        let mut do_import_file: Option<String> = None; // plugin_id
+        let mut do_import_url: Option<String> = None;  // plugin_id
+        let mut do_save_settings = false;
 
         SidePanel::left("sources_list_panel").default_width(200.0).show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -38,6 +42,7 @@ impl App {
                 if let Some(s) = self.sources.iter().find(|s| s.id == sid) {
                     self.edit_name = s.name.clone();
                     self.edit_source_id = s.source_id.clone().unwrap_or_default();
+                    self.edit_tag_input.clear();
                 }
             }
         }
@@ -80,6 +85,46 @@ impl App {
                             if ui.button("Save").clicked() { do_save_source = Some(sid); }
                             if ui.button("🗑 Delete").clicked() { do_delete_source = Some(sid); }
                         });
+
+                        ui.add_space(8.0);
+                        ui.collapsing("🏷 Tags", |ui| {
+                            let all_tags = self.tags.clone();
+                            for tid in s.tags.iter().copied() {
+                                ui.horizontal(|ui| {
+                                    let tname = all_tags.iter().find(|t| t.id == tid)
+                                        .map(|t| t.full_name(&all_tags)).unwrap_or_else(|| "?".into());
+                                    ui.label(&tname);
+                                    if ui.small_button("-").clicked() {
+                                        do_remove_source_tag = Some((sid, tid));
+                                    }
+                                });
+                            }
+                            ui.horizontal(|ui| {
+                                let te = ui.add(egui::TextEdit::singleline(&mut self.edit_tag_input)
+                                    .hint_text("tag::path").desired_width(140.0));
+                                let confirm = ui.small_button("+").clicked()
+                                    || (te.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                                if confirm && !self.edit_tag_input.is_empty() {
+                                    do_add_source_tag = Some((sid, std::mem::take(&mut self.edit_tag_input)));
+                                }
+                            });
+                            if !self.edit_tag_input.is_empty() {
+                                let q = self.edit_tag_input.to_lowercase();
+                                let suggestions: Vec<_> = all_tags.iter()
+                                    .filter(|t| !s.tags.contains(&t.id) && t.full_name(&all_tags).to_lowercase().contains(&q))
+                                    .map(|t| t.full_name(&all_tags)).collect();
+                                if !suggestions.is_empty() {
+                                    ui.horizontal_wrapped(|ui| {
+                                        for fname in suggestions {
+                                            if ui.small_button(&fname).clicked() {
+                                                do_add_source_tag = Some((sid, fname));
+                                                self.edit_tag_input.clear();
+                                            }
+                                        }
+                                    });
+                                }
+                            }
+                        });
                     }
                 } else {
                     ui.weak("Select a source or use + to add.");
@@ -91,26 +136,48 @@ impl App {
                 ui.add_space(4.0);
 
                 for plugin in plugins::all() {
+                    let pid = plugin.plugin_id().to_string();
                     let pname = plugin.name().to_string();
-                    let exts: Vec<String> = plugin.file_extensions().iter().map(|s| s.to_string()).collect();
                     let desc = plugin.description().to_string();
                     let readme = plugin.readme().to_string();
 
-                    ui.group(|ui| {
-                        // two columns: left = plugin info + import, right = README
+                    ui.push_id(&pid, |ui| { ui.group(|ui| {
                         ui.columns(2, |cols| {
                             let ui = &mut cols[0];
                             ui.strong(&pname);
                             if !desc.is_empty() { ui.weak(&desc); }
-                            ui.label(egui::RichText::new(
-                                format!("Extensions: {}", exts.join(", "))
-                            ).small().weak());
                             ui.add_space(4.0);
-                            if ui.button("Import…").clicked() {
-                                let mut d = rfd::FileDialog::new();
-                                for ext in &exts { d = d.add_filter(ext, &[ext.as_str()]); }
-                                if let Some(path) = d.pick_file() {
-                                    do_import = Some((pname.clone(), path));
+
+                            match plugin.import_kind() {
+                                ImportKind::File => {
+                                    let exts: Vec<String> = plugin.file_extensions().iter().map(|s| s.to_string()).collect();
+                                    ui.label(egui::RichText::new(format!("Extensions: {}", exts.join(", "))).small().weak());
+                                    ui.add_space(4.0);
+                                    if ui.button("Import…").clicked() {
+                                        do_import_file = Some(pid.clone());
+                                    }
+                                }
+                                ImportKind::Url => {
+                                    for (key, label) in plugin.url_config_keys() {
+                                        ui.horizontal(|ui| {
+                                            ui.label(*label);
+                                            let val = self.plugin_settings
+                                                .entry(key.to_string()).or_default();
+                                            let r = ui.add(
+                                                egui::TextEdit::singleline(val)
+                                                    .password(key.contains("key") || key.contains("token"))
+                                                    .desired_width(200.0)
+                                            );
+                                            if r.lost_focus() { do_save_settings = true; }
+                                        });
+                                    }
+                                    ui.label(format!("{}:", plugin.url_input_label()));
+                                    let url = self.url_import_inputs.entry(pid.clone()).or_default();
+                                    ui.text_edit_singleline(url);
+                                    ui.add_space(4.0);
+                                    if ui.button("Import").clicked() {
+                                        do_import_url = Some(pid.clone());
+                                    }
                                 }
                             }
 
@@ -125,7 +192,7 @@ impl App {
                                     });
                             }
                         });
-                    });
+                    }); });
                     ui.add_space(4.0);
                 }
 
@@ -144,6 +211,7 @@ impl App {
                 source_id: if state.source_id.is_empty() { None } else { Some(state.source_id) },
                 last_synced: None,
                 default_folder: None,
+                tags: HashSet::new(),
             };
             let new_id = s.id;
             s.push_into(&self.db).ok();
@@ -173,18 +241,63 @@ impl App {
             self.selected_source = None;
             self.reload();
         }
-        if let Some((pname, path)) = do_import {
-            let found = plugins::all().into_iter().find(|p| p.name() == pname);
-            match found {
-                Some(plugin) => match plugin.import(&path) {
-                    Ok(data) => {
-                        let (ev, co) = self.import_from_plugin(data);
+        if let Some((sid, tag_path)) = do_add_source_tag {
+            let tid = self.find_or_create_tag(&tag_path);
+            if tid != Uuid::nil() {
+                let docs = SourceDoc::all(&self.db).query().unwrap_or_default();
+                for mut doc in docs {
+                    if doc.contents.id == sid {
+                        doc.contents.tags.insert(tid);
+                        doc.update(&self.db).ok();
+                        break;
+                    }
+                }
+                self.reload();
+            }
+        }
+        if let Some((sid, tid)) = do_remove_source_tag {
+            let docs = SourceDoc::all(&self.db).query().unwrap_or_default();
+            for mut doc in docs {
+                if doc.contents.id == sid {
+                    doc.contents.tags.remove(&tid);
+                    doc.update(&self.db).ok();
+                    break;
+                }
+            }
+            self.reload();
+        }
+        if let Some(pid) = do_import_file {
+            let found = plugins::all().into_iter().find(|p| p.plugin_id() == pid.as_str());
+            if let Some(plugin) = found {
+                let exts: Vec<String> = plugin.file_extensions().iter().map(|s| s.to_string()).collect();
+                let mut d = rfd::FileDialog::new();
+                for ext in &exts { d = d.add_filter(ext, &[ext.as_str()]); }
+                if let Some(path) = d.pick_file() {
+                    match plugin.import(&path) {
+                        Ok(data) => {
+                            let (ev, co) = self.import_from_plugin(data, Some(&pid));
+                            self.import_msg = format!("Imported: {ev} events, {co} connections");
+                        }
+                        Err(e) => self.import_msg = format!("Import error: {e}"),
+                    }
+                }
+            }
+        }
+        if let Some(pid) = do_import_url {
+            let url = self.url_import_inputs.get(&pid).cloned().unwrap_or_default();
+            let found = plugins::all().into_iter().find(|p| p.plugin_id() == pid.as_str());
+            if let Some(plugin) = found {
+                let settings = self.plugin_settings.clone();
+                // ponytail: blocks UI during fetch (~1–5s); add threading if it becomes a problem
+                match plugin.import_url(&url, &settings) {
+                    Ok(all_data) => {
+                        let (ev, co) = self.import_from_plugin_multi(all_data, &pid);
                         self.import_msg = format!("Imported: {ev} events, {co} connections");
                     }
                     Err(e) => self.import_msg = format!("Import error: {e}"),
-                },
-                None => self.import_msg = format!("Plugin '{pname}' not found"),
+                }
             }
         }
+        if do_save_settings { self.save_plugin_settings(); }
     }
 }
