@@ -1,6 +1,9 @@
-pub mod gsmarena_api;
+#[path = "../../plugins/txt_source/mod.rs"]
 pub mod txt_source;
+#[path = "../../plugins/yt_comments/mod.rs"]
 pub mod yt_comments;
+#[path = "../../plugins/gsmarena_api/mod.rs"]
+pub mod gsmarena_api;
 
 use crate::plugin::SourcePlugin;
 

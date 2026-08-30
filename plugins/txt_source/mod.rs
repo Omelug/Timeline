@@ -7,7 +7,7 @@ impl SourcePlugin for TxtPlugin {
     fn name(&self) -> &str { "Text timestamps" }
     fn plugin_id(&self) -> &str { "txt_source" }
     fn description(&self) -> &str { "Import events and connections from a text file with timestamps" }
-    fn readme(&self) -> &str { include_str!("../../plugins/txt_source/README.md") }
+    fn readme(&self) -> &str { include_str!("README.md") }
     fn file_extensions(&self) -> &[&str] { &["txt"] }
 
     fn import(&self, path: &Path) -> Result<ImportData, String> {

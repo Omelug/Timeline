@@ -59,7 +59,7 @@ impl InfoPart {
 pub struct EventDoc {
     pub info: InfoPart,
     #[serde(default)]
-    pub time: Option<chrono::DateTime<chrono::Utc>>,
+    pub time: Option<DateTime<Utc>>,
     pub before: HashSet<Uuid>,
     pub after: HashSet<Uuid>,
     #[serde(default)]

@@ -25,7 +25,7 @@ impl App {
             .filter(|e| event_visible(e, &self.tags, &self.filter))
             .collect();
         timeline_events.sort_by(|a, b| match (a.time, b.time) {
-            (Some(ta), Some(tb)) => ta.cmp(&tb),
+            (Some(ta), Some(tb)) => tb.cmp(&ta),
             (Some(_), None)      => std::cmp::Ordering::Less,
             (None, Some(_))      => std::cmp::Ordering::Greater,
             (None, None)         => a.info.name.cmp(&b.info.name),
@@ -378,6 +378,13 @@ impl App {
             let mut ts = egui::epaint::TextShape::new(label_pos, galley, text_color);
             ts.angle = label_angle;
             painter.add(ts);
+
+            // Scroll into view if requested by arrow-key navigation
+            if self.scroll_to_event == Some(ev.info.id) {
+                let rect = egui::Rect::from_center_size(node_pos, egui::vec2(200.0, step));
+                ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                self.scroll_to_event = None;
+            }
 
             // Click: node circle OR text label
             let ev_id = ev.info.id;

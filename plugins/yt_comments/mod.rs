@@ -9,10 +9,22 @@ impl SourcePlugin for YtCommentsPlugin {
     fn name(&self) -> &str { "YouTube Comments" }
     fn plugin_id(&self) -> &str { "yt_comments" }
     fn description(&self) -> &str { "Import video comments — one source per author, each comment an event" }
-    fn readme(&self) -> &str { include_str!("../../plugins/yt_comments/README.md") }
+    fn readme(&self) -> &str { include_str!("README.md") }
     fn import_kind(&self) -> ImportKind { ImportKind::Url }
-    fn url_config_keys(&self) -> &[(&str, &str)] {
-        &[("yt_comments::api_key", "YouTube Data API v3 key")]
+
+    fn render_url_ui(&self, ui: &mut egui::Ui, state: &mut HashMap<String, String>) -> (Option<String>, bool) {
+        let mut save = false;
+        ui.horizontal(|ui| {
+            ui.label("YouTube Data API v3 key:");
+            let val = state.entry(API_KEY_SETTING.to_string()).or_default();
+            let r = ui.add(egui::TextEdit::singleline(val).password(true).desired_width(200.0));
+            if r.lost_focus() { save = true; }
+        });
+        let url = state.entry("yt_comments::_url".to_string()).or_default();
+        ui.label("Video URL:");
+        ui.text_edit_singleline(url);
+        let trigger = ui.button("Import").clicked();
+        (trigger.then(|| url.clone()), save)
     }
 
     fn import_url(&self, url: &str, settings: &HashMap<String, String>) -> Result<Vec<ImportData>, String> {

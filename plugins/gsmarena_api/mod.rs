@@ -6,7 +6,7 @@ pub struct GsmarenaPlugin;
 const NODE_SCRIPT: &str = r#"
 const g = require('.');
 async function run() {
-    const q = process.argv[2].toLowerCase();
+    const q = process.env.GSMA_QUERY.toLowerCase();
     const brands = await g.catalog.getBrands();
     const matches = brands.filter(b => b.name.toLowerCase().includes(q) || b.id.toLowerCase().includes(q));
     if (matches.length === 0) { console.log(JSON.stringify([])); return; }
@@ -20,20 +20,53 @@ async function run() {
 run().catch(e => { process.stderr.write(e.message + '\n'); process.exit(1); });
 "#;
 
-fn tool_dir() -> Option<std::path::PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    let tool = dir.join("ex_tools/gsmarena-api");
-    if tool.is_dir() { Some(tool) } else { None }
+const REPO_URL: &str = "https://github.com/nordmarin/gsmarena-api";
+
+fn ensure_tool() -> Result<std::path::PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let ex_tools = exe.parent().ok_or("no exe parent")?.join("ex_tools");
+    let tool = ex_tools.join("gsmarena-api");
+
+    if !tool.is_dir() {
+        std::fs::create_dir_all(&ex_tools).map_err(|e| format!("mkdir ex_tools: {e}"))?;
+        let status = std::process::Command::new("git")
+            .args(["clone", "--depth=1", REPO_URL])
+            .current_dir(&ex_tools)
+            .status()
+            .map_err(|e| format!("git not found: {e}"))?;
+        if !status.success() {
+            return Err(format!("git clone failed — check network or clone manually:\n  git clone {REPO_URL} {:?}", tool));
+        }
+    }
+
+    if !tool.join("node_modules").is_dir() {
+        let status = std::process::Command::new("npm")
+            .arg("install")
+            .current_dir(&tool)
+            .status()
+            .map_err(|e| format!("npm not found: {e}"))?;
+        if !status.success() {
+            return Err("npm install failed".into());
+        }
+    }
+
+    Ok(tool)
 }
 
 impl SourcePlugin for GsmarenaPlugin {
     fn name(&self) -> &str { "GSMArena" }
     fn plugin_id(&self) -> &str { "gsmarena_api" }
     fn description(&self) -> &str { "Import phone models from GSMArena by brand name" }
-    fn readme(&self) -> &str { include_str!("../../plugins/gsmarena_api/README.md") }
+    fn readme(&self) -> &str { include_str!("README.md") }
     fn import_kind(&self) -> ImportKind { ImportKind::Url }
-    fn url_input_label(&self) -> &str { "Brand name" }
+
+    fn render_url_ui(&self, ui: &mut egui::Ui, state: &mut HashMap<String, String>) -> (Option<String>, bool) {
+        let input = state.entry("gsmarena_api::_brand".to_string()).or_default();
+        ui.label("Brand name (e.g. Apple, Samsung):");
+        ui.text_edit_singleline(input);
+        let trigger = ui.button("Import").clicked();
+        (trigger.then(|| input.clone()), false)
+    }
 
     fn import_url(&self, brand_query: &str, _settings: &HashMap<String, String>) -> Result<Vec<ImportData>, String> {
         let brand_query = brand_query.trim();
@@ -41,14 +74,11 @@ impl SourcePlugin for GsmarenaPlugin {
             return Err("Enter a brand name (e.g. \"Apple\", \"Samsung\")".into());
         }
 
-        let tool = tool_dir().ok_or_else(|| {
-            "gsmarena-api not found — clone https://github.com/nordmarin/gsmarena-api \
-             into ex_tools/gsmarena-api/ next to the Timeline binary, then run `npm install` there".to_string()
-        })?;
+        let tool = ensure_tool()?;
 
         let out = std::process::Command::new("node")
             .arg("-e").arg(NODE_SCRIPT)
-            .arg("--").arg(brand_query)
+            .env("GSMA_QUERY", brand_query)
             .current_dir(&tool)
             .output()
             .map_err(|e| format!("node not found: {e}"))?;
@@ -93,14 +123,27 @@ impl SourcePlugin for GsmarenaPlugin {
     }
 }
 
-// GSMArena description snippets sometimes contain "Announced YYYY" or "Sep 2021"
+const MONTHS: &[(&str, u32)] = &[
+    ("Jan",1),("Feb",2),("Mar",3),("Apr",4),("May",5),("Jun",6),
+    ("Jul",7),("Aug",8),("Sep",9),("Oct",10),("Nov",11),("Dec",12),
+];
+
 fn parse_announced(desc: &str) -> Option<chrono::DateTime<chrono::Utc>> {
-    // look for 4-digit year
-    let year_pos = desc.find("Announced").or_else(|| desc.find("announced"))?;
-    let after = &desc[year_pos..];
-    let year_str: String = after.chars().filter(|c| c.is_ascii_digit()).take(4).collect();
+    let pos = desc.find("Announced").or_else(|| desc.find("announced"))?;
+    let after = &desc[pos + "Announced".len()..];
+    let window = &after[..after.len().min(40)];
+
+    // Find earliest month abbreviation in the window, use it as month
+    let (month, year_search) = MONTHS.iter()
+        .filter_map(|&(name, n)| window.find(name).map(|p| (p, n)))
+        .min_by_key(|&(p, _)| p)
+        .map(|(p, n)| (n, &after[p..]))
+        .unwrap_or((1, after));
+
+    let year_str: String = year_search.chars().filter(|c| c.is_ascii_digit()).take(4).collect();
     let year: i32 = year_str.parse().ok()?;
-    chrono::NaiveDate::from_ymd_opt(year, 1, 1)?
+
+    chrono::NaiveDate::from_ymd_opt(year, month, 1)?
         .and_hms_opt(0, 0, 0)?
         .and_local_timezone(chrono::Utc).single()
 }

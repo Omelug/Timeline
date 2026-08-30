@@ -199,7 +199,8 @@ pub struct App {
     pub(super) settings_capturing: Option<String>,
 
     pub(super) plugin_settings: HashMap<String, String>, // persisted per-project
-    pub(super) url_import_inputs: HashMap<String, String>, // transient, keyed by plugin_id
+
+    pub(super) scroll_to_event: Option<Uuid>,
 }
 
 impl App {
@@ -276,7 +277,7 @@ impl App {
             show_settings: false,
             settings_capturing: None,
             plugin_settings,
-            url_import_inputs: HashMap::new(),
+            scroll_to_event: None,
         };
         app.reload();
         app

@@ -7,12 +7,13 @@ impl App {
         // Same sort as canvas visualization: by time, None last, then name
         let mut sorted_events = self.events.clone();
         sorted_events.sort_by(|a, b| match (a.time, b.time) {
-            (Some(ta), Some(tb)) => ta.cmp(&tb),
+            (Some(ta), Some(tb)) => tb.cmp(&ta),
             (Some(_), None)      => std::cmp::Ordering::Less,
             (None, Some(_))      => std::cmp::Ordering::Greater,
             (None, None)         => a.info.name.cmp(&b.info.name),
         });
         let all_events: Vec<EvRow> = sorted_events.iter()
+            .filter(|e| event_visible(e, &self.tags, &self.filter))
             .map(|e| {
                 let tags = &self.tags;
                 let mut styled: Vec<&TagDoc> = e.info.tags.iter()
@@ -191,7 +192,9 @@ impl App {
                                 let next = if down { (pos + 1).min(all_events.len().saturating_sub(1)) }
                                            else   { pos.saturating_sub(1) };
                                 if next != pos {
-                                    self.selected = Some(Selected::Event(all_events[next].0));
+                                    let next_id = all_events[next].0;
+                                    self.selected = Some(Selected::Event(next_id));
+                                    self.scroll_to_event = Some(next_id);
                                     self.last_selected = None;
                                 }
                             }

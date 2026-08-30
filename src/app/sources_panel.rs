@@ -12,7 +12,7 @@ impl App {
         let mut do_add_source_tag: Option<(Uuid, String)> = None;
         let mut do_remove_source_tag: Option<(Uuid, Uuid)> = None;
         let mut do_import_file: Option<String> = None; // plugin_id
-        let mut do_import_url: Option<String> = None;  // plugin_id
+        let mut do_import_url: Option<(String, String)> = None; // (plugin_id, query)
         let mut do_save_settings = false;
 
         SidePanel::left("sources_list_panel").default_width(200.0).show(ctx, |ui| {
@@ -158,26 +158,9 @@ impl App {
                                     }
                                 }
                                 ImportKind::Url => {
-                                    for (key, label) in plugin.url_config_keys() {
-                                        ui.horizontal(|ui| {
-                                            ui.label(*label);
-                                            let val = self.plugin_settings
-                                                .entry(key.to_string()).or_default();
-                                            let r = ui.add(
-                                                egui::TextEdit::singleline(val)
-                                                    .password(key.contains("key") || key.contains("token"))
-                                                    .desired_width(200.0)
-                                            );
-                                            if r.lost_focus() { do_save_settings = true; }
-                                        });
-                                    }
-                                    ui.label(format!("{}:", plugin.url_input_label()));
-                                    let url = self.url_import_inputs.entry(pid.clone()).or_default();
-                                    ui.text_edit_singleline(url);
-                                    ui.add_space(4.0);
-                                    if ui.button("Import").clicked() {
-                                        do_import_url = Some(pid.clone());
-                                    }
+                                    let (query, save) = plugin.render_url_ui(ui, &mut self.plugin_settings);
+                                    if let Some(q) = query { do_import_url = Some((pid.clone(), q)); }
+                                    if save { do_save_settings = true; }
                                 }
                             }
 
@@ -283,13 +266,12 @@ impl App {
                 }
             }
         }
-        if let Some(pid) = do_import_url {
-            let url = self.url_import_inputs.get(&pid).cloned().unwrap_or_default();
+        if let Some((pid, query)) = do_import_url {
             let found = plugins::all().into_iter().find(|p| p.plugin_id() == pid.as_str());
             if let Some(plugin) = found {
                 let settings = self.plugin_settings.clone();
                 // ponytail: blocks UI during fetch (~1–5s); add threading if it becomes a problem
-                match plugin.import_url(&url, &settings) {
+                match plugin.import_url(&query, &settings) {
                     Ok(all_data) => {
                         let (ev, co) = self.import_from_plugin_multi(all_data, &pid);
                         self.import_msg = format!("Imported: {ev} events, {co} connections");

@@ -3,14 +3,24 @@ use uuid::Uuid;
 
 use crate::model::{ConnectionDoc, EventDoc, FilterState, TagDoc};
 
-/// Regex match, case-insensitive. Falls back to substring on invalid pattern.
+/// Regex match, case-insensitive. Caches compiled regexes to avoid recompiling per event.
 fn text_matches(text: &str, query: &str) -> bool {
+    use std::cell::RefCell;
     if query.is_empty() { return true; }
-    RegexBuilder::new(query)
-        .case_insensitive(true)
-        .build()
-        .map(|re| re.is_match(text))
-        .unwrap_or_else(|_| text.to_lowercase().contains(&query.to_lowercase()))
+    thread_local! {
+        static CACHE: RefCell<std::collections::HashMap<String, Option<regex::Regex>>> =
+            RefCell::new(std::collections::HashMap::new());
+    }
+    CACHE.with(|c| {
+        let mut map = c.borrow_mut();
+        if map.len() > 32 { map.clear(); }
+        let re = map.entry(query.to_string())
+            .or_insert_with(|| RegexBuilder::new(query).case_insensitive(true).build().ok());
+        match re {
+            Some(re) => re.is_match(text),
+            None => text.to_lowercase().contains(&query.to_lowercase()),
+        }
+    })
 }
 
 /// Space-joined full names of all tags on an item, e.g. "A::B A::C".
