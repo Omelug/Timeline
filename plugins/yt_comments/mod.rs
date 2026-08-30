@@ -12,7 +12,7 @@ impl SourcePlugin for YtCommentsPlugin {
     fn readme(&self) -> &str { include_str!("README.md") }
     fn import_kind(&self) -> ImportKind { ImportKind::Url }
 
-    fn render_url_ui(&self, ui: &mut egui::Ui, state: &mut HashMap<String, String>) -> (Option<String>, bool) {
+    fn render_url_ui(&self, ui: &mut egui::Ui, state: &mut HashMap<String, String>, _ctx: &PluginCtx) -> (Option<String>, bool) {
         let mut save = false;
         ui.horizontal(|ui| {
             ui.label("YouTube Data API v3 key:");

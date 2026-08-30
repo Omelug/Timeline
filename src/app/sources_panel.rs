@@ -158,7 +158,12 @@ impl App {
                                     }
                                 }
                                 ImportKind::Url => {
-                                    let (query, save) = plugin.render_url_ui(ui, &mut self.plugin_settings);
+                                    let pctx = crate::plugin::PluginCtx {
+                                        workers: &self.workers,
+                                        project_path: &self.project_path,
+                                        import_queue: &self.import_queue,
+                                    };
+                                    let (query, save) = plugin.render_url_ui(ui, &mut self.plugin_settings, &pctx);
                                     if let Some(q) = query { do_import_url = Some((pid.clone(), q)); }
                                     if save { do_save_settings = true; }
                                 }

@@ -6,6 +6,7 @@ mod model;
 mod plugin;
 mod plugins;
 mod sort;
+mod workers;
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {

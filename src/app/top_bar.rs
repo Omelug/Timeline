@@ -23,7 +23,11 @@ impl App {
                     }
                 }
                 ui.separator();
-                for (label, tab) in [("File", Tab::File), ("Tags", Tab::Tags), ("Connections", Tab::Connections), ("Sources", Tab::Sources)] {
+                for (label, tab) in [
+                    ("File", Tab::File), ("Tags", Tab::Tags),
+                    ("Connections", Tab::Connections), ("Sources", Tab::Sources),
+                    ("Workers", Tab::Workers),
+                ] {
                     if ui.selectable_label(self.active_tab == tab, label).clicked() {
                         self.active_tab = tab;
                     }

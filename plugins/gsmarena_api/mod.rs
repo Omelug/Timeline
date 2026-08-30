@@ -1,149 +1,216 @@
 use crate::plugin::*;
 use std::collections::HashMap;
 
+pub mod db;
+pub mod scraper;
+pub mod worker;
+#[cfg(test)]
+mod tests;
+
 pub struct GsmarenaPlugin;
-
-const NODE_SCRIPT: &str = r#"
-const g = require('.');
-async function run() {
-    const q = process.env.GSMA_QUERY.toLowerCase();
-    const brands = await g.catalog.getBrands();
-    const matches = brands.filter(b => b.name.toLowerCase().includes(q) || b.id.toLowerCase().includes(q));
-    if (matches.length === 0) { console.log(JSON.stringify([])); return; }
-    const results = [];
-    for (const b of matches) {
-        const devices = await g.catalog.getBrand(b.id);
-        results.push({ brand: b, devices: devices || [] });
-    }
-    console.log(JSON.stringify(results));
-}
-run().catch(e => { process.stderr.write(e.message + '\n'); process.exit(1); });
-"#;
-
-const REPO_URL: &str = "https://github.com/nordmarin/gsmarena-api";
-
-fn ensure_tool() -> Result<std::path::PathBuf, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let ex_tools = exe.parent().ok_or("no exe parent")?.join("ex_tools");
-    let tool = ex_tools.join("gsmarena-api");
-
-    if !tool.is_dir() {
-        std::fs::create_dir_all(&ex_tools).map_err(|e| format!("mkdir ex_tools: {e}"))?;
-        let status = std::process::Command::new("git")
-            .args(["clone", "--depth=1", REPO_URL])
-            .current_dir(&ex_tools)
-            .status()
-            .map_err(|e| format!("git not found: {e}"))?;
-        if !status.success() {
-            return Err(format!("git clone failed — check network or clone manually:\n  git clone {REPO_URL} {:?}", tool));
-        }
-    }
-
-    if !tool.join("node_modules").is_dir() {
-        let status = std::process::Command::new("npm")
-            .arg("install")
-            .current_dir(&tool)
-            .status()
-            .map_err(|e| format!("npm not found: {e}"))?;
-        if !status.success() {
-            return Err("npm install failed".into());
-        }
-    }
-
-    Ok(tool)
-}
 
 impl SourcePlugin for GsmarenaPlugin {
     fn name(&self) -> &str { "GSMArena" }
     fn plugin_id(&self) -> &str { "gsmarena_api" }
-    fn description(&self) -> &str { "Import phone models from GSMArena by brand name" }
+    fn description(&self) -> &str { "Import phone models from GSMArena (native Rust scraper)" }
     fn readme(&self) -> &str { include_str!("README.md") }
     fn import_kind(&self) -> ImportKind { ImportKind::Url }
 
-    fn render_url_ui(&self, ui: &mut egui::Ui, state: &mut HashMap<String, String>) -> (Option<String>, bool) {
-        let input = state.entry("gsmarena_api::_brand".to_string()).or_default();
-        ui.label("Brand name (e.g. Apple, Samsung):");
-        ui.text_edit_singleline(input);
-        let trigger = ui.button("Import").clicked();
-        (trigger.then(|| input.clone()), false)
+    fn render_url_ui(
+        &self,
+        ui: &mut egui::Ui,
+        state: &mut HashMap<String, String>,
+        ctx: &PluginCtx,
+    ) -> (Option<String>, bool) {
+        // ── Brand import by name ───────────────────────────────────────────────
+        let brand_input = state.entry("gsmarena_api::_brand".to_string()).or_default();
+        ui.label("Brand name (e.g. Samsung, Apple):");
+        let resp = ui.text_edit_singleline(brand_input);
+        let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let brand_val = brand_input.clone();
+
+        ui.horizontal(|ui| {
+            if (ui.button("Import brand").clicked() || enter) && !brand_val.is_empty() {
+                let path = ctx.project_path.to_path_buf();
+                let queue = ctx.import_queue.clone();
+                let query = brand_val.clone();
+                ctx.workers.spawn(
+                    format!("gsmarena::import::{}", query.to_lowercase()),
+                    "gsmarena_api",
+                    serde_json::json!({ "kind": "brand_import", "query": query }).to_string(),
+                    move |h| worker::run_brand_import(query, path, queue, h),
+                );
+            }
+            if ui.button("Download all").clicked() {
+                let path = ctx.project_path.to_path_buf();
+                ctx.workers.spawn(
+                    "gsmarena::download_all", "gsmarena_api",
+                    serde_json::json!({ "kind": "download_all" }).to_string(),
+                    move |h| worker::run_download_all(path, h),
+                );
+            }
+        });
+
+        // ── Cached brands ─────────────────────────────────────────────────────
+        if let Ok(pdb) = db::PluginDb::open(ctx.project_path) {
+            let brand_count = pdb.brand_count();
+            if brand_count > 0 {
+                ui.add_space(8.0);
+                ui.collapsing(format!("Cached brands ({brand_count})"), |ui| {
+                    if let Ok(brands) = pdb.get_brands() {
+                        egui::ScrollArea::vertical().max_height(200.0).id_salt("gsmarena_brands").show(ui, |ui| {
+                            egui::Grid::new("brands_grid").num_columns(3).spacing([8.0, 2.0]).show(ui, |ui| {
+                                for brand in &brands {
+                                    let phones = pdb.phone_count_for_brand(&brand.id);
+                                    let details = pdb.detail_count_for_brand(&brand.id);
+                                    ui.label(&brand.name);
+                                    ui.label(egui::RichText::new(
+                                        if details > 0 { format!("{phones} phones, {details} with details") }
+                                        else { format!("{phones} phones") }
+                                    ).small().weak());
+                                    let bid = brand.id.clone();
+                                    let bname = brand.name.clone();
+                                    if ui.small_button("Import →").clicked() {
+                                        let path = ctx.project_path.to_path_buf();
+                                        let queue = ctx.import_queue.clone();
+                                        ctx.workers.spawn(
+                                            format!("gsmarena::cache::{}", bid.to_lowercase()),
+                                            "gsmarena_api",
+                                            serde_json::json!({ "kind": "import_cache", "brand_id": bid, "brand_name": bname }).to_string(),
+                                            move |h| worker::run_import_from_cache(bid, bname, path, queue, h),
+                                        );
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                        });
+                    }
+                });
+            }
+        }
+
+        // ── Plugin settings ───────────────────────────────────────────────────
+        ui.add_space(4.0);
+        let mut save_to_db = false;
+        ui.collapsing("Plugin settings", |ui| {
+            egui::Grid::new("gsmarena_cfg").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                ui.label("Brand list TTL (days, 0=never):");
+                let v = state.entry("gsmarena_api::brands_ttl".to_string()).or_insert_with(|| {
+                    db::PluginDb::open(ctx.project_path).ok()
+                        .and_then(|d| d.get_setting("brands_ttl_days"))
+                        .unwrap_or_else(|| "7".into())
+                });
+                if ui.text_edit_singleline(v).lost_focus() { save_to_db = true; }
+                ui.end_row();
+
+                ui.label("Phone list TTL (days, 0=never):");
+                let v = state.entry("gsmarena_api::phones_ttl".to_string()).or_insert_with(|| {
+                    db::PluginDb::open(ctx.project_path).ok()
+                        .and_then(|d| d.get_setting("phones_ttl_days"))
+                        .unwrap_or_else(|| "0".into())
+                });
+                if ui.text_edit_singleline(v).lost_focus() { save_to_db = true; }
+                ui.end_row();
+
+                ui.label("Detail TTL (days, 0=never):");
+                let v = state.entry("gsmarena_api::details_ttl".to_string()).or_insert_with(|| {
+                    db::PluginDb::open(ctx.project_path).ok()
+                        .and_then(|d| d.get_setting("details_ttl_days"))
+                        .unwrap_or_else(|| "0".into())
+                });
+                if ui.text_edit_singleline(v).lost_focus() { save_to_db = true; }
+                ui.end_row();
+
+                ui.label("Fetch phone details (slow, ~1 req/phone):");
+                let fetch_details = state.entry("gsmarena_api::fetch_details".to_string()).or_insert_with(|| {
+                    db::PluginDb::open(ctx.project_path).ok()
+                        .and_then(|d| d.get_setting("fetch_details"))
+                        .unwrap_or_else(|| "true".into())
+                });
+                let mut checked = fetch_details.as_str() != "false";
+                if ui.checkbox(&mut checked, "").changed() {
+                    *fetch_details = if checked { "true".into() } else { "false".into() };
+                    save_to_db = true;
+                }
+                ui.end_row();
+
+                ui.label("Download delay between requests (seconds):");
+                let v = state.entry("gsmarena_api::download_delay_secs".to_string()).or_insert_with(|| {
+                    db::PluginDb::open(ctx.project_path).ok()
+                        .and_then(|d| d.get_setting("download_delay_secs"))
+                        .unwrap_or_else(|| "3".into())
+                });
+                if ui.text_edit_singleline(v).lost_focus() { save_to_db = true; }
+                ui.end_row();
+
+                ui.label("Pause worker on rate limit:");
+                let pause_on_rl = state.entry("gsmarena_api::pause_on_ratelimit".to_string()).or_insert_with(|| {
+                    db::PluginDb::open(ctx.project_path).ok()
+                        .and_then(|d| d.get_setting("pause_on_ratelimit"))
+                        .unwrap_or_else(|| "true".into())
+                });
+                let mut parl = pause_on_rl.as_str() != "false";
+                if ui.checkbox(&mut parl, "").changed() {
+                    *pause_on_rl = if parl { "true".into() } else { "false".into() };
+                    save_to_db = true;
+                }
+                ui.end_row();
+            });
+
+            if save_to_db {
+                if let Ok(pdb) = db::PluginDb::open(ctx.project_path) {
+                    for (key, setting_key) in [
+                        ("gsmarena_api::brands_ttl", "brands_ttl_days"),
+                        ("gsmarena_api::phones_ttl", "phones_ttl_days"),
+                        ("gsmarena_api::details_ttl", "details_ttl_days"),
+                        ("gsmarena_api::fetch_details", "fetch_details"),
+                        ("gsmarena_api::download_delay_secs", "download_delay_secs"),
+                        ("gsmarena_api::pause_on_ratelimit", "pause_on_ratelimit"),
+                    ] {
+                        if let Some(v) = state.get(key) {
+                            pdb.set_setting(setting_key, v).ok();
+                        }
+                    }
+                }
+            }
+        });
+
+        (None, false)
     }
 
-    fn import_url(&self, brand_query: &str, _settings: &HashMap<String, String>) -> Result<Vec<ImportData>, String> {
-        let brand_query = brand_query.trim();
-        if brand_query.is_empty() {
-            return Err("Enter a brand name (e.g. \"Apple\", \"Samsung\")".into());
-        }
-
-        let tool = ensure_tool()?;
-
-        let out = std::process::Command::new("node")
-            .arg("-e").arg(NODE_SCRIPT)
-            .env("GSMA_QUERY", brand_query)
-            .current_dir(&tool)
-            .output()
-            .map_err(|e| format!("node not found: {e}"))?;
-
-        if !out.status.success() {
-            let msg = String::from_utf8_lossy(&out.stderr);
-            return Err(format!("gsmarena-api error: {msg}"));
-        }
-
-        let json: serde_json::Value = serde_json::from_slice(&out.stdout)
-            .map_err(|e| format!("JSON parse error: {e}"))?;
-
-        let results = json.as_array().ok_or("unexpected response")?;
-        if results.is_empty() {
-            return Err(format!("No brands matched \"{brand_query}\""));
-        }
-
-        Ok(results.iter().filter_map(|entry| {
-            let brand_name = entry["brand"]["name"].as_str()?.to_string();
-            let brand_id   = entry["brand"]["id"].as_str()?.to_string();
-            let devices    = entry["devices"].as_array()?;
-
-            let events = devices.iter().filter_map(|d| {
-                let name = d["name"].as_str()?.to_string();
-                let desc = d["description"].as_str().unwrap_or("").to_string();
-                // ponytail: announced date is buried in detailSpec; skipping per-device fetch
-                let time = parse_announced(&desc);
-                Some(EventImport {
-                    name: format!("{brand_name} {name}"),
-                    time,
-                    tags: vec![format!("gsmarena::{}", brand_id)],
+    fn try_respawn(&self, name: &str, args: &str, ctx: &PluginCtx) -> bool {
+        let v: serde_json::Value = serde_json::from_str(args).unwrap_or_default();
+        match v["kind"].as_str() {
+            Some("brand_import") => {
+                let query = v["query"].as_str().unwrap_or("").to_string();
+                if query.is_empty() { return false; }
+                let path = ctx.project_path.to_path_buf();
+                let queue = ctx.import_queue.clone();
+                ctx.workers.spawn(name, "gsmarena_api", args, move |h| {
+                    worker::run_brand_import(query, path, queue, h);
                 })
-            }).collect();
-
-            Some(ImportData {
-                source_name: brand_name,
-                source_id: format!("gsmarena::{brand_id}"),
-                events,
-                connections: vec![],
-            })
-        }).collect())
+            }
+            Some("import_cache") => {
+                let brand_id = v["brand_id"].as_str().unwrap_or("").to_string();
+                let brand_name = v["brand_name"].as_str().unwrap_or("").to_string();
+                if brand_id.is_empty() { return false; }
+                let path = ctx.project_path.to_path_buf();
+                let queue = ctx.import_queue.clone();
+                ctx.workers.spawn(name, "gsmarena_api", args, move |h| {
+                    worker::run_import_from_cache(brand_id, brand_name, path, queue, h);
+                })
+            }
+            Some("download_all") => {
+                let path = ctx.project_path.to_path_buf();
+                ctx.workers.spawn(name, "gsmarena_api", args, move |h| {
+                    worker::run_download_all(path, h);
+                })
+            }
+            _ => false,
+        }
     }
-}
 
-const MONTHS: &[(&str, u32)] = &[
-    ("Jan",1),("Feb",2),("Mar",3),("Apr",4),("May",5),("Jun",6),
-    ("Jul",7),("Aug",8),("Sep",9),("Oct",10),("Nov",11),("Dec",12),
-];
-
-fn parse_announced(desc: &str) -> Option<chrono::DateTime<chrono::Utc>> {
-    let pos = desc.find("Announced").or_else(|| desc.find("announced"))?;
-    let after = &desc[pos + "Announced".len()..];
-    let window = &after[..after.len().min(40)];
-
-    // Find earliest month abbreviation in the window, use it as month
-    let (month, year_search) = MONTHS.iter()
-        .filter_map(|&(name, n)| window.find(name).map(|p| (p, n)))
-        .min_by_key(|&(p, _)| p)
-        .map(|(p, n)| (n, &after[p..]))
-        .unwrap_or((1, after));
-
-    let year_str: String = year_search.chars().filter(|c| c.is_ascii_digit()).take(4).collect();
-    let year: i32 = year_str.parse().ok()?;
-
-    chrono::NaiveDate::from_ymd_opt(year, month, 1)?
-        .and_hms_opt(0, 0, 0)?
-        .and_local_timezone(chrono::Utc).single()
+    fn import_url(&self, _url: &str, _settings: &HashMap<String, String>) -> Result<Vec<ImportData>, String> {
+        Err("Use 'Import brand', 'Download all', or cache import buttons to start a worker".into())
+    }
 }

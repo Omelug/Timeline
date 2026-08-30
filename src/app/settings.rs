@@ -94,6 +94,16 @@ impl App {
                     self.keybinds = crate::keybinds::KeybindsConfig::default();
                     self.save_keybinds();
                 }
+
+                ui.add_space(12.0);
+                ui.separator();
+                ui.strong("Workers");
+                ui.add_space(4.0);
+                let changed = ui.checkbox(
+                    &mut self.app_settings.restart_workers_on_startup,
+                    "Restart active workers on startup",
+                ).changed();
+                if changed { self.save_app_settings(); }
             });
 
         self.show_settings = open;

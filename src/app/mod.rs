@@ -13,8 +13,9 @@ use crate::{
     filter::{connection_visible, event_visible},
     keybinds::KeybindsConfig,
     model::*,
-    plugin::ImportData,
+    plugin::{ImportData, ImportQueue},
     sort::sort_events,
+    workers::WorkerRegistry,
 };
 
 mod canvas;
@@ -27,10 +28,16 @@ mod sources_panel;
 mod tags;
 mod test_panel;
 mod top_bar;
+mod workers_panel;
 #[cfg(test)]
 mod tests;
 
 // ── Shared types ──────────────────────────────────────────────────────────────
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+pub(super) struct AppSettings {
+    pub restart_workers_on_startup: bool,
+}
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(super) enum Tab {
@@ -39,6 +46,7 @@ pub(super) enum Tab {
     Tags,
     Connections,
     Sources,
+    Workers,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -199,6 +207,9 @@ pub struct App {
     pub(super) settings_capturing: Option<String>,
 
     pub(super) plugin_settings: HashMap<String, String>, // persisted per-project
+    pub(super) workers: WorkerRegistry,
+    pub(super) import_queue: ImportQueue,
+    pub(super) app_settings: AppSettings,
 
     pub(super) scroll_to_event: Option<Uuid>,
 }
@@ -213,6 +224,9 @@ impl App {
         Self::ensure_default_conn_type(&db);
         let keybinds = Self::load_keybinds(&path);
         let plugin_settings = Self::load_plugin_settings(&path);
+        let app_settings = Self::load_app_settings(&path);
+        let workers = WorkerRegistry::default();
+        let import_queue: ImportQueue = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
 
         let mut app = Self {
             db,
@@ -277,9 +291,18 @@ impl App {
             show_settings: false,
             settings_capturing: None,
             plugin_settings,
+            workers,
+            import_queue,
+            app_settings,
             scroll_to_event: None,
         };
         app.reload();
+
+        // Restart workers that were active when the app last closed
+        if app.app_settings.restart_workers_on_startup {
+            app.respawn_saved_workers();
+        }
+
         app
     }
 
@@ -296,6 +319,7 @@ impl App {
                 self.local_source_id = Self::ensure_local_source(&self.db);
                 Self::ensure_default_conn_type(&self.db);
                 self.plugin_settings = Self::load_plugin_settings(&self.project_path);
+                self.app_settings = Self::load_app_settings(&self.project_path);
                 self.selected = None;
                 self.add_event = None;
                 self.add_conn = None;
@@ -707,6 +731,50 @@ impl App {
         }
     }
 
+    pub(super) fn load_app_settings(path: &std::path::Path) -> AppSettings {
+        std::fs::read_to_string(path.join("app_settings.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn save_app_settings(&self) {
+        if let Ok(json) = serde_json::to_string_pretty(&self.app_settings) {
+            std::fs::write(self.project_path.join("app_settings.json"), json).ok();
+        }
+    }
+
+    fn save_active_workers(&self) {
+        let infos = self.workers.active_infos();
+        if let Ok(json) = serde_json::to_string_pretty(&infos) {
+            std::fs::write(self.project_path.join("active_workers.json"), json).ok();
+        }
+    }
+
+    fn respawn_saved_workers(&mut self) {
+        use crate::plugins;
+        let p = self.project_path.join("active_workers.json");
+        let infos: Vec<crate::workers::WorkerInfo> = std::fs::read_to_string(&p)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+
+        let pctx_data = (self.project_path.clone(), self.import_queue.clone());
+        for info in infos {
+            for plugin in plugins::all() {
+                if plugin.plugin_id() == info.plugin_id {
+                    let ctx = crate::plugin::PluginCtx {
+                        workers: &self.workers,
+                        project_path: &pctx_data.0,
+                        import_queue: &pctx_data.1,
+                    };
+                    plugin.try_respawn(&info.name, &info.spawn_args, &ctx);
+                    break;
+                }
+            }
+        }
+    }
+
     /// Switch the app to a fresh temp DB for scenario `idx`, saving the current path.
     pub(super) fn open_test_scenario(&mut self, idx: usize) {
         let original_path = self.test_runner.as_ref()
@@ -775,7 +843,30 @@ impl App {
 // ── eframe::App ───────────────────────────────────────────────────────────────
 
 impl eframe::App for App {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.app_settings.restart_workers_on_startup {
+            self.save_active_workers();
+        } else {
+            // clean up stale file
+            std::fs::remove_file(self.project_path.join("active_workers.json")).ok();
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Poll worker status updates and drain import queue every frame
+        self.workers.poll();
+        let pending: Vec<_> = {
+            let mut q = self.import_queue.lock().unwrap();
+            q.drain(..).collect()
+        };
+        for (plugin_id, data) in pending {
+            self.import_from_plugin(data, Some(&plugin_id));
+        }
+        // Request repaint while any worker is active
+        if !self.workers.active_infos().is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+
         let (do_undo, do_redo, do_test_panel) = ctx.input(|i| (
             self.keybinds.undo.matches(i),
             self.keybinds.redo.matches(i),
@@ -823,6 +914,7 @@ impl eframe::App for App {
             Tab::Tags => self.tags_panel(ctx),
             Tab::Connections => self.connections_panel(ctx),
             Tab::Sources => self.sources_panel(ctx),
+            Tab::Workers => self.workers_panel(ctx),
         }
     }
 }

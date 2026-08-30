@@ -1,0 +1,195 @@
+use std::sync::{Arc, Mutex};
+use std::sync::mpsc;
+use uuid::Uuid;
+use chrono::{DateTime, Utc};
+use serde::{Serialize, Deserialize};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum WorkerStatus {
+    Running,
+    Paused,
+    Done,
+    Error(String),
+    Cancelled,
+}
+
+impl WorkerStatus {
+    pub fn is_active(&self) -> bool {
+        matches!(self, Self::Running | Self::Paused)
+    }
+}
+
+pub enum WorkerCmd { Pause, Resume, Cancel }
+
+struct WorkerUpdate {
+    status: Option<WorkerStatus>,
+    message: Option<String>,  // updates current status line
+    log_entry: Option<String>, // appended to history log
+}
+
+pub struct WorkerHandle {
+    cmd_rx: mpsc::Receiver<WorkerCmd>,
+    update_tx: mpsc::SyncSender<WorkerUpdate>,
+}
+
+impl WorkerHandle {
+    /// Pause this worker immediately (e.g. on rate limit). Returns true if cancelled.
+    pub fn self_pause(&self, msg: impl Into<String>) -> bool {
+        self.send(WorkerUpdate { status: None, message: Some(msg.into()), log_entry: None });
+        self.block_until_resume()
+    }
+
+    /// Check for commands (non-blocking). Returns true if cancelled — call at each checkpoint.
+    pub fn poll(&self) -> bool {
+        match self.cmd_rx.try_recv() {
+            Ok(WorkerCmd::Cancel) => {
+                self.send(WorkerUpdate { status: Some(WorkerStatus::Cancelled), message: None, log_entry: Some("Cancelled".into()) });
+                true
+            }
+            Ok(WorkerCmd::Pause) => self.block_until_resume(),
+            _ => false,
+        }
+    }
+
+    fn block_until_resume(&self) -> bool {
+        self.send(WorkerUpdate { status: Some(WorkerStatus::Paused), message: None, log_entry: Some("Paused".into()) });
+        loop {
+            match self.cmd_rx.recv() {
+                Ok(WorkerCmd::Resume) => {
+                    self.send(WorkerUpdate { status: Some(WorkerStatus::Running), message: None, log_entry: Some("Resumed".into()) });
+                    return false;
+                }
+                Ok(WorkerCmd::Cancel) | Err(_) => {
+                    self.send(WorkerUpdate { status: Some(WorkerStatus::Cancelled), message: None, log_entry: Some("Cancelled".into()) });
+                    return true;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Update the current status line AND append to the log.
+    pub fn message(&self, msg: impl Into<String>) {
+        let s = msg.into();
+        self.send(WorkerUpdate { status: None, message: Some(s.clone()), log_entry: Some(s) });
+    }
+
+    /// Append to the log only (does not update the status line — use for verbose output).
+    pub fn log(&self, entry: impl Into<String>) {
+        self.send(WorkerUpdate { status: None, message: None, log_entry: Some(entry.into()) });
+    }
+
+    pub fn error(&self, msg: impl Into<String>) {
+        let s = msg.into();
+        self.send(WorkerUpdate { status: Some(WorkerStatus::Error(s.clone())), message: None, log_entry: Some(format!("ERROR: {s}")) });
+    }
+
+    pub fn done(&self) {
+        self.send(WorkerUpdate { status: Some(WorkerStatus::Done), message: None, log_entry: Some("Done".into()) });
+    }
+
+    fn send(&self, u: WorkerUpdate) {
+        self.update_tx.try_send(u).ok();
+    }
+}
+
+const MAX_LOG: usize = 500;
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct WorkerInfo {
+    pub id: Uuid,
+    pub name: String,
+    pub plugin_id: String,
+    pub status: WorkerStatus,
+    pub message: String,
+    pub created_at: DateTime<Utc>,
+    pub spawn_args: String, // JSON blob — used to respawn after restart
+    pub log: Vec<String>,   // timestamped history, capped at MAX_LOG
+}
+
+struct WorkerEntry {
+    info: WorkerInfo,
+    cmd_tx: mpsc::SyncSender<WorkerCmd>,
+    update_rx: mpsc::Receiver<WorkerUpdate>,
+}
+
+#[derive(Clone, Default)]
+pub struct WorkerRegistry(Arc<Mutex<Vec<WorkerEntry>>>);
+
+impl WorkerRegistry {
+    /// Spawn a worker. Returns false if a running/paused worker with the same name exists.
+    pub fn spawn(
+        &self,
+        name: impl Into<String>,
+        plugin_id: impl Into<String>,
+        spawn_args: impl Into<String>,
+        f: impl FnOnce(WorkerHandle) + Send + 'static,
+    ) -> bool {
+        let name = name.into();
+        let plugin_id = plugin_id.into();
+        let spawn_args = spawn_args.into();
+
+        let mut entries = self.0.lock().unwrap();
+        if entries.iter().any(|e| e.info.name == name && e.info.status.is_active()) {
+            return false;
+        }
+
+        let (cmd_tx, cmd_rx) = mpsc::sync_channel(8);
+        let (update_tx, update_rx) = mpsc::sync_channel(256);
+        let handle = WorkerHandle { cmd_rx, update_tx };
+
+        let info = WorkerInfo {
+            id: Uuid::new_v4(),
+            name,
+            plugin_id,
+            status: WorkerStatus::Running,
+            message: String::new(),
+            created_at: Utc::now(),
+            spawn_args,
+            log: Vec::new(),
+        };
+        entries.push(WorkerEntry { info, cmd_tx, update_rx });
+        std::thread::spawn(move || f(handle));
+        true
+    }
+
+    pub fn send_cmd(&self, id: Uuid, cmd: WorkerCmd) {
+        let entries = self.0.lock().unwrap();
+        if let Some(e) = entries.iter().find(|e| e.info.id == id) {
+            e.cmd_tx.try_send(cmd).ok();
+        }
+    }
+
+    /// Drain pending status updates from all workers. Call each egui frame.
+    pub fn poll(&self) {
+        let mut entries = self.0.lock().unwrap();
+        for entry in entries.iter_mut() {
+            while let Ok(u) = entry.update_rx.try_recv() {
+                if let Some(s) = u.status { entry.info.status = s; }
+                if let Some(m) = u.message { entry.info.message = m; }
+                if let Some(e) = u.log_entry {
+                    let now = chrono::Utc::now().format("%H:%M:%S").to_string();
+                    entry.info.log.push(format!("[{now}] {e}"));
+                    if entry.info.log.len() > MAX_LOG {
+                        entry.info.log.remove(0);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn infos(&self) -> Vec<WorkerInfo> {
+        self.0.lock().unwrap().iter().map(|e| e.info.clone()).collect()
+    }
+
+    pub fn active_infos(&self) -> Vec<WorkerInfo> {
+        self.0.lock().unwrap().iter()
+            .filter(|e| e.info.status.is_active())
+            .map(|e| e.info.clone())
+            .collect()
+    }
+
+    pub fn remove_done(&self) {
+        self.0.lock().unwrap().retain(|e| e.info.status.is_active());
+    }
+}

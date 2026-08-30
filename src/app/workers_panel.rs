@@ -1,0 +1,102 @@
+use super::*;
+use crate::workers::{WorkerCmd, WorkerStatus};
+
+impl App {
+    pub(super) fn workers_panel(&mut self, ctx: &egui::Context) {
+        self.workers.poll();
+        let infos = self.workers.infos();
+
+        CentralPanel::default().show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.strong("Workers");
+                ui.weak(format!("({} total)", infos.len()));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("Clear done").clicked() {
+                        self.workers.remove_done();
+                    }
+                });
+            });
+            ui.separator();
+
+            if infos.is_empty() {
+                ui.weak("No workers. Use a plugin's Import button to start one.");
+                return;
+            }
+
+            ScrollArea::vertical().show(ui, |ui| {
+                for info in &infos {
+                    ui.group(|ui| {
+                        ui.horizontal(|ui| {
+                            // Status badge
+                            let (color, label) = match &info.status {
+                                WorkerStatus::Running   => (egui::Color32::from_rgb(80, 200, 80), "▶ Running"),
+                                WorkerStatus::Paused    => (egui::Color32::YELLOW, "⏸ Paused"),
+                                WorkerStatus::Done      => (egui::Color32::GRAY, "✓ Done"),
+                                WorkerStatus::Cancelled => (egui::Color32::DARK_GRAY, "✖ Cancelled"),
+                                WorkerStatus::Error(_)  => (egui::Color32::from_rgb(220, 80, 80), "✖ Error"),
+                            };
+                            ui.label(egui::RichText::new(label).color(color).small().strong());
+
+                            ui.separator();
+                            ui.label(egui::RichText::new(&info.name).monospace().small());
+                            ui.weak(format!("[{}]", info.plugin_id));
+
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let id = info.id;
+                                match &info.status {
+                                    WorkerStatus::Running => {
+                                        if ui.small_button("✖ Cancel").clicked() {
+                                            self.workers.send_cmd(id, WorkerCmd::Cancel);
+                                        }
+                                        if ui.small_button("⏸ Pause").clicked() {
+                                            self.workers.send_cmd(id, WorkerCmd::Pause);
+                                        }
+                                    }
+                                    WorkerStatus::Paused => {
+                                        if ui.small_button("✖ Cancel").clicked() {
+                                            self.workers.send_cmd(id, WorkerCmd::Cancel);
+                                        }
+                                        if ui.small_button("▶ Resume").clicked() {
+                                            self.workers.send_cmd(id, WorkerCmd::Resume);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            });
+                        });
+
+                        // Current status / error message
+                        let status_line = match &info.status {
+                            WorkerStatus::Error(e) => e.as_str(),
+                            _ => info.message.as_str(),
+                        };
+                        if !status_line.is_empty() {
+                            ui.label(egui::RichText::new(status_line).small());
+                        }
+
+                        // Expandable log
+                        if !info.log.is_empty() {
+                            egui::CollapsingHeader::new(
+                                egui::RichText::new(format!("Log ({} entries)", info.log.len())).small()
+                            )
+                            .id_salt(info.id)
+                            .show(ui, |ui| {
+                                    ScrollArea::vertical()
+                                        .max_height(200.0)
+                                        .id_salt(("log_scroll", info.id))
+                                        .stick_to_bottom(true)
+                                        .show(ui, |ui| {
+                                            for entry in &info.log {
+                                                ui.label(egui::RichText::new(entry).small().monospace());
+                                            }
+                                        });
+                                }
+                            );
+                        }
+                    });
+                    ui.add_space(2.0);
+                }
+            });
+        });
+    }
+}
