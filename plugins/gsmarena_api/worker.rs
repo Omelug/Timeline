@@ -6,6 +6,7 @@ use crate::workers::WorkerHandle;
 use crate::plugin::{ImportData, EventImport};
 use super::db::{PluginDb, Brand, Phone};
 use super::scraper::{self, fetch_brand_phones};
+use super::spec_map;
 
 pub type ImportQueue = Arc<Mutex<Vec<(String, ImportData)>>>;
 
@@ -144,7 +145,7 @@ fn ensure_phone_detail(
 
 // ── Build ImportData from plugin DB ──────────────────────────────────────────
 
-fn build_import_data(db: &PluginDb, brand: &Brand, fetch_details: bool) -> ImportData {
+fn build_import_data(db: &PluginDb, brand: &Brand, fetch_details: bool, smap: &spec_map::SpecMap) -> ImportData {
     let phones = db.get_phones_for_brand(&brand.id).unwrap_or_default();
     let events: Vec<EventImport> = phones.iter().map(|p| {
         let time = p.announced_year.and_then(|y| {
@@ -155,16 +156,18 @@ fn build_import_data(db: &PluginDb, brand: &Brand, fetch_details: bool) -> Impor
         });
 
         let mut tags = vec![format!("gsmarena::{}", brand.slug)];
+        let mut description = String::new();
 
         if fetch_details {
             if let Some(detail) = db.get_phone_detail(&p.id) {
                 let specs: HashMap<String, HashMap<String, String>> =
                     serde_json::from_str(&detail.specs_json).unwrap_or_default();
-                tags.extend(scraper::specs_to_tags(&specs));
+                tags.extend(spec_map::apply_rules(&smap.rules, &specs));
+                description = spec_map::specs_to_description(&specs, p.url.as_deref().unwrap_or(""));
             }
         }
 
-        EventImport { name: p.name.clone(), time, tags }
+        EventImport { name: p.name.clone(), time, tags, description }
     }).collect();
 
     ImportData {
@@ -207,6 +210,7 @@ pub fn run_brand_import(
 
     let fetch_details = db.get_setting("fetch_details").as_deref() != Some("false");
     let delay_ms = download_delay_ms(&db);
+    let smap = spec_map::SpecMap::load(&project_path);
 
     for brand in &matches {
         if handle.poll() { return; }
@@ -242,7 +246,7 @@ pub fn run_brand_import(
         if handle.poll() { return; }
 
         // Push ImportData to main DB via queue
-        let data = build_import_data(&db, brand, fetch_details);
+        let data = build_import_data(&db, brand, fetch_details, &smap);
         let ev_count = data.events.len();
         import_queue.lock().unwrap().push(("gsmarena_api".into(), data));
         handle.message(format!("{}: imported {} events to timeline", brand.name, ev_count));
@@ -270,6 +274,7 @@ pub fn run_import_from_cache(
     }
 
     let fetch_details = db.get_setting("fetch_details").as_deref() != Some("false");
+    let smap = spec_map::SpecMap::load(&project_path);
     let brand = Brand {
         id: brand_id.clone(),
         name: brand_name.clone(),
@@ -277,7 +282,7 @@ pub fn run_import_from_cache(
             .trim_end_matches("-phones-").to_string(),
         fetched_at: Utc::now(), updated_at: Utc::now(),
     };
-    let data = build_import_data(&db, &brand, fetch_details);
+    let data = build_import_data(&db, &brand, fetch_details, &smap);
     let ev_count = data.events.len();
     import_queue.lock().unwrap().push(("gsmarena_api".into(), data));
     handle.message(format!("{brand_name}: imported {ev_count} events from cache"));

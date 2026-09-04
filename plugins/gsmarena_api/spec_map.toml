@@ -1,0 +1,97 @@
+# GSMArena spec → tag mapping.
+# Rules run in order; each emits tag_prefix::extracted_value on match.
+# Override by placing gsmarena_spec_map.toml in the project directory.
+#
+# Modes:
+#   contains_any   — emit one tag per substring found in value (use `replace` for char substitutions)
+#   regex          — capture group 1 becomes the tag value (strip_chars, suffix, first_variant)
+#   first_words    — first n words of value joined by sep
+#   keyword_prefix — find keyword in value, extract to stop_at
+#   bool_yes       — if value contains "yes", emit prefix::yes
+#   leading_gb     — leading storage GB (skips if value is only RAM)
+#   block          — emit prefix::key::value for every key in the category (key field ignored)
+
+[[rules]]
+category = "Network"
+key = "Technology"
+tag_prefix = "gsmarena::network"
+mode = "contains_any"
+values = ["5G", "LTE", "HSPA+", "HSPA", "GSM", "CDMA", "NR"]
+replace = [["+", "plus"]]
+
+[[rules]]
+category = "Battery"
+key = "Type"
+tag_prefix = "gsmarena::battery"
+mode = "regex"
+pattern = '(\d[\d,]+)\s*mAh'
+strip_chars = ","
+suffix = "mAh"
+
+[[rules]]
+category = "Platform"
+key = "OS"
+tag_prefix = "gsmarena::os"
+mode = "first_words"
+n = 2
+sep = "_"
+
+[[rules]]
+category = "Platform"
+key = "Chipset"
+tag_prefix = "gsmarena::chipset"
+mode = "keyword_split"
+keywords = ["Snapdragon", "Dimensity", "Exynos", "Apple", "Kirin", "Helio", "Tensor", "Unisoc"]
+stop_at = " ("
+sep = "_"
+
+[[rules]]
+category = "Memory"
+key = "Internal"
+tag_prefix = "gsmarena::ram"
+mode = "regex"
+pattern = '(\d+)\s*GB\s*RAM'
+suffix = "GB"
+first_variant = true
+
+[[rules]]
+category = "Memory"
+key = "Internal"
+tag_prefix = "gsmarena::storage"
+mode = "leading_gb"
+
+[[rules]]
+category = "Display"
+key = "Size"
+tag_prefix = "gsmarena::display"
+mode = "regex"
+pattern = '(\d+\.?\d*)\s*inches'
+suffix = '"'
+
+[[rules]]
+category = "Comms"
+key = "NFC"
+tag_prefix = "gsmarena::nfc"
+mode = "bool_yes"
+
+[[rules]]
+category = "Main Camera"
+tag_prefix = "gsmarena::camera"
+mode = "regex"
+pattern = '(\d+)\s*MP'
+suffix = "MP"
+try_keys = ["Single", "Dual", "Triple", "Quad"]
+
+[[rules]]
+category = "Camera"
+tag_prefix = "gsmarena::camera"
+mode = "regex"
+pattern = '(\d+)\s*MP'
+suffix = "MP"
+try_keys = ["Single", "Dual", "Triple", "Quad"]
+
+# Block mode: uncomment to emit gsmarena::launch::key::value for every Launch field
+# [[rules]]
+# category = "Launch"
+# tag_prefix = "gsmarena::launch"
+# mode = "block"

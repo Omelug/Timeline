@@ -95,7 +95,9 @@ impl App {
         let (response, painter) =
             ui.allocate_painter(egui::vec2(canvas_w, canvas_h), egui::Sense::click());
         let origin = response.rect.min;
-        let click  = response.interact_pointer_pos().filter(|_| response.clicked());
+        let clicked = response.clicked();
+        let ctrl_held = clicked && ui.input(|i| i.modifiers.ctrl);
+        let click = response.interact_pointer_pos().filter(|_| clicked);
 
         // Convert (slot, row) → canvas (x, y)
         let slot_center = |slot: usize| -> f32 {
@@ -248,7 +250,8 @@ impl App {
                 )
             };
             let conn_id = conn.info.id;
-            let is_sel_conn = self.selected == Some(Selected::Connection(conn_id));
+            let is_sel_conn = self.selected == Some(Selected::Connection(conn_id))
+                || self.extra_selected.contains(&Selected::Connection(conn_id));
             if is_sel_conn { painter.rect_filled(hdr_rect, 2.0, ct_color.linear_multiply(0.25)); }
             let mut ts = egui::epaint::TextShape::new(pos, galley, ct_color);
             ts.angle = angle;
@@ -256,9 +259,14 @@ impl App {
 
             if let Some(pos) = click {
                 if hdr_rect.contains(pos) {
-                    self.selected = Some(Selected::Connection(conn_id));
-                    self.add_event = None;
-                    self.add_conn = None;
+                    if ctrl_held {
+                        super::toggle_multi((&mut self.selected, &mut self.extra_selected), Selected::Connection(conn_id));
+                    } else {
+                        self.selected = Some(Selected::Connection(conn_id));
+                        self.extra_selected.clear();
+                        self.add_event = None;
+                        self.add_conn = None;
+                    }
                 }
             }
 
@@ -322,7 +330,8 @@ impl App {
         for (row, ev) in timeline_events.iter().enumerate() {
             let is_conflict = conflict_ids.contains(&ev.info.id);
             let is_dim = ev.is_unplaced() && ev.time.is_none() && !is_conflict;
-            let is_sel = self.selected == Some(Selected::Event(ev.info.id));
+            let is_sel = self.selected == Some(Selected::Event(ev.info.id))
+                || self.extra_selected.contains(&Selected::Event(ev.info.id));
 
             // which source slots does this event have?
             let mut ev_slots: Vec<usize> = ev.sources.iter()
@@ -400,9 +409,14 @@ impl App {
                 };
                 let on_label = label_rect.contains(pos);
                 if on_node || on_label {
-                    self.selected = Some(Selected::Event(ev_id));
-                    self.add_event = None;
-                    self.add_conn = None;
+                    if ctrl_held {
+                        super::toggle_multi((&mut self.selected, &mut self.extra_selected), Selected::Event(ev_id));
+                    } else {
+                        self.selected = Some(Selected::Event(ev_id));
+                        self.extra_selected.clear();
+                        self.add_event = None;
+                        self.add_conn = None;
+                    }
                 }
             }
         }

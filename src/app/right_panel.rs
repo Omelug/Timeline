@@ -1,5 +1,10 @@
 use super::*;
 
+fn link_regex() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r"\[([^\]]+)\]\((event|tag)://([^\)]+)\)").unwrap())
+}
+
 impl App {
     pub(super) fn right_panel(&mut self, ctx: &egui::Context) {
         if self.selected != self.last_selected {
@@ -48,6 +53,7 @@ impl App {
         let mut do_delete_event: Option<Uuid> = None;
         let mut do_delete_conn: Option<Uuid> = None;
         let mut do_add_source_to_event: Option<(Uuid, Uuid)> = None;
+        let mut do_delete_multi = false;
 
         SidePanel::right("right_panel").default_width(320.0).show(ctx, |ui| {
             ScrollArea::vertical().show(ui, |ui| {
@@ -204,6 +210,27 @@ impl App {
                         });
                     }
 
+                } else if !self.extra_selected.is_empty() {
+                    let n_ev   = self.selected.iter().chain(self.extra_selected.iter())
+                        .filter(|s| matches!(s, Selected::Event(_))).count();
+                    let n_conn = self.selected.iter().chain(self.extra_selected.iter())
+                        .filter(|s| matches!(s, Selected::Connection(_))).count();
+                    let total  = n_ev + n_conn;
+                    ui.heading(format!("{total} selected"));
+                    ui.separator();
+                    if n_ev   > 0 { ui.label(format!("Events: {n_ev}")); }
+                    if n_conn > 0 { ui.label(format!("Connections: {n_conn}")); }
+                    ui.add_space(8.0);
+                    if ui.button("🗑 Delete all").clicked()
+                        || ctx.input(|i| self.keybinds.delete.matches(i))
+                    {
+                        do_delete_multi = true;
+                    }
+                    ui.add_space(4.0);
+                    if ui.small_button("Clear selection").clicked() {
+                        self.selected = None;
+                        self.extra_selected.clear();
+                    }
                 } else {
                     match self.selected.clone() {
                         Some(Selected::Event(id)) => {
@@ -275,6 +302,7 @@ impl App {
         }
         if let Some(id) = do_delete_event { self.delete_event_id(id); }
         if let Some(id) = do_delete_conn  { self.delete_connection_id(id); }
+        if do_delete_multi { self.delete_selected(); }
     }
 
     fn show_event_editor(
@@ -507,7 +535,7 @@ impl App {
             ui.separator();
             ui.label(egui::RichText::new("Preview:").weak().small());
             let desc = e.info.description.clone();
-            CommonMarkViewer::new().show(ui, &mut self.md_cache, &desc);
+            self.show_markdown_with_links(ui, &desc);
         }
     }
 
@@ -646,7 +674,39 @@ impl App {
             ui.separator();
             ui.label(egui::RichText::new("Preview:").weak().small());
             let desc = c.info.description.clone();
-            CommonMarkViewer::new().show(ui, &mut self.md_cache, &desc);
+            self.show_markdown_with_links(ui, &desc);
+        }
+    }
+
+    fn show_markdown_with_links(&mut self, ui: &mut egui::Ui, desc: &str) {
+        let re = link_regex();
+        // Render event:// and tag:// links as clickable buttons
+        let mut nav_event: Option<String> = None;
+        let mut nav_tag: Option<String> = None;
+        if re.is_match(desc) {
+            ui.horizontal_wrapped(|ui| {
+                for cap in re.captures_iter(desc) {
+                    let text = cap[1].to_string();
+                    let target = cap[3].to_string();
+                    match &cap[2] {
+                        "event" => { if ui.link(&text).clicked() { nav_event = Some(target); } }
+                        "tag"   => { if ui.link(format!("#{text}")).clicked() { nav_tag = Some(target); } }
+                        _ => {}
+                    }
+                }
+            });
+        }
+        // Strip special links from markdown so they don't open the OS browser
+        let safe = re.replace_all(desc, "$1").to_string();
+        CommonMarkViewer::new().show(ui, &mut self.md_cache, &safe);
+
+        if let Some(name) = nav_event {
+            if let Some(ev) = self.events.iter().find(|e| e.info.name == name) {
+                self.selected = Some(Selected::Event(ev.info.id));
+            }
+        }
+        if let Some(path) = nav_tag {
+            self.filter.tag_query = path;
         }
     }
 }

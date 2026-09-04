@@ -3,6 +3,7 @@ use std::collections::HashMap;
 
 pub mod db;
 pub mod scraper;
+pub mod spec_map;
 pub mod worker;
 #[cfg(test)]
 mod tests;

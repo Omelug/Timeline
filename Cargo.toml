@@ -18,3 +18,4 @@ regex = "1"
 ureq = "2"
 scraper = "0.21"
 rusqlite = { version = "0.31", features = ["bundled"] }
+toml = "0.8"

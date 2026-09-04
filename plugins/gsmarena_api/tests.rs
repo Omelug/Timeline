@@ -1,4 +1,5 @@
-use super::scraper::{parse_brands, parse_phones_page, parse_announced_date, parse_phone_detail, specs_to_tags, test_html};
+use super::scraper::{parse_brands, parse_phones_page, parse_announced_date, parse_phone_detail, test_html};
+use super::spec_map::specs_to_tags;
 use super::db::PluginDb;
 use std::collections::HashMap;
 
@@ -195,7 +196,7 @@ fn test_fetch_real_phone_detail() {
     let html = super::scraper::get_raw("https://www.gsmarena.com/samsung_galaxy_s24-12487.php").unwrap();
     let detail = super::scraper::parse_phone_detail(&html);
     println!("Categories: {:?}", detail.specs.keys().collect::<Vec<_>>());
-    let tags = specs_to_tags(&detail.specs);
+    let tags = super::spec_map::specs_to_tags(&detail.specs);
     println!("Tags: {tags:?}");
     assert!(!tags.is_empty());
 }

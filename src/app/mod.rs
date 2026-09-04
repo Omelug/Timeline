@@ -49,7 +49,7 @@ pub(super) enum Tab {
     Workers,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Selected {
     Event(Uuid),
     Connection(Uuid),
@@ -62,9 +62,64 @@ pub(super) enum UndoOp {
     CreateConnection(Uuid),
     DeleteEvent(EventDoc),
     DeleteConnection(ConnectionDoc),
+    Multi(Vec<UndoOp>),
 }
 
 pub(super) const MAX_UNDO: usize = 100;
+
+// Shared Ctrl/Shift selection state for UUID-keyed panels (Tags, Connection Types).
+#[derive(Default)]
+pub(super) struct PanelSel {
+    pub primary: Option<Uuid>,
+    pub extra: HashSet<Uuid>,
+}
+
+impl PanelSel {
+    pub fn is_sel(&self, id: Uuid) -> bool {
+        self.primary == Some(id) || self.extra.contains(&id)
+    }
+    pub fn count(&self) -> usize {
+        usize::from(self.primary.is_some()) + self.extra.len()
+    }
+    pub fn all_selected(&self) -> impl Iterator<Item = Uuid> + '_ {
+        self.primary.iter().copied().chain(self.extra.iter().copied())
+    }
+    pub fn click(&mut self, id: Uuid, ctrl: bool, shift: bool, ordered: &[Uuid]) {
+        if ctrl {
+            if self.primary == Some(id) {
+                self.primary = self.extra.iter().next().cloned();
+                if let Some(p) = self.primary { self.extra.remove(&p); }
+            } else if self.extra.contains(&id) {
+                self.extra.remove(&id);
+            } else {
+                if let Some(p) = self.primary { self.extra.insert(p); }
+                self.primary = Some(id);
+            }
+        } else if shift {
+            if let Some(anchor) = self.primary {
+                let ai = ordered.iter().position(|x| *x == anchor);
+                let bi = ordered.iter().position(|x| *x == id);
+                if let (Some(ai), Some(bi)) = (ai, bi) {
+                    let (lo, hi) = if ai <= bi { (ai, bi) } else { (bi, ai) };
+                    self.extra.clear();
+                    for i in lo..=hi {
+                        let oid = ordered[i];
+                        if Some(oid) != self.primary { self.extra.insert(oid); }
+                    }
+                }
+            } else {
+                self.primary = Some(id);
+            }
+        } else {
+            self.primary = Some(id);
+            self.extra.clear();
+        }
+    }
+    pub fn clear(&mut self) {
+        self.primary = None;
+        self.extra.clear();
+    }
+}
 
 pub(super) struct AddEvent {
     pub name: String,
@@ -146,6 +201,7 @@ pub struct App {
 
     pub(super) filter: FilterState,
     pub(super) selected: Option<Selected>,
+    pub(super) extra_selected: HashSet<Selected>,
     pub(super) md_cache: CommonMarkCache,
     pub(super) local_source_id: Uuid,
 
@@ -176,6 +232,9 @@ pub struct App {
 
     pub(super) new_view_name: String,
     pub(super) add_conn_type_name: String,
+    pub(super) add_conn_type_color: [u8; 3],
+    pub(super) tag_panel_sel: PanelSel,
+    pub(super) conn_type_panel_sel: PanelSel,
     pub(super) project_path: PathBuf,
 
     pub(super) active_tab: Tab,
@@ -214,6 +273,26 @@ pub struct App {
     pub(super) scroll_to_event: Option<Uuid>,
 }
 
+// Free function so canvas.rs can call with explicit field refs (avoids &mut self conflict
+// while Vec<&EventDoc> borrows self.events).
+pub(super) fn toggle_multi(
+    (selected, extra): (&mut Option<Selected>, &mut HashSet<Selected>),
+    s: Selected,
+) {
+    if extra.contains(&s) {
+        extra.remove(&s);
+    } else if *selected == Some(s.clone()) && extra.is_empty() {
+        *selected = None;
+    } else if *selected == Some(s.clone()) {
+        let next = extra.iter().next().cloned();
+        *selected = next.clone();
+        if let Some(n) = next { extra.remove(&n); }
+    } else {
+        if let Some(cur) = selected.take() { extra.insert(cur); }
+        extra.insert(s);
+    }
+}
+
 impl App {
     /// Open (or create) a project at `path` without needing an egui context.
     /// Used both by `new()` and by tests.
@@ -241,6 +320,7 @@ impl App {
             conflict_ids: HashSet::new(),
             filter: FilterState::show_all(),
             selected: None,
+            extra_selected: HashSet::new(),
             md_cache: CommonMarkCache::default(),
             local_source_id,
             add_event: None,
@@ -268,6 +348,9 @@ impl App {
             last_selected: None,
             new_view_name: String::new(),
             add_conn_type_name: String::new(),
+            add_conn_type_color: [100, 180, 255],
+            tag_panel_sel: PanelSel::default(),
+            conn_type_panel_sel: PanelSel::default(),
             active_tab: Tab::File,
             tag_search: String::new(),
             edit_tag_input: String::new(),
@@ -321,6 +404,7 @@ impl App {
                 self.plugin_settings = Self::load_plugin_settings(&self.project_path);
                 self.app_settings = Self::load_app_settings(&self.project_path);
                 self.selected = None;
+                self.extra_selected.clear();
                 self.add_event = None;
                 self.add_conn = None;
                 self.add_source = None;
@@ -412,6 +496,7 @@ impl App {
             }
         }
         self.selected = None;
+        self.extra_selected.clear();
         self.reload();
     }
 
@@ -425,6 +510,7 @@ impl App {
             }
         }
         self.selected = None;
+        self.extra_selected.clear();
         self.reload();
     }
 
@@ -514,7 +600,64 @@ impl App {
                 self.reload();
                 Some(UndoOp::CreateConnection(id))
             }
+            UndoOp::Multi(ops) => {
+                let mut inverses = Vec::new();
+                for op in ops {
+                    if let Some(inv) = self.apply_op(op) {
+                        inverses.push(inv);
+                    }
+                }
+                inverses.reverse();
+                Some(UndoOp::Multi(inverses))
+            }
         }
+    }
+
+    // Toggle an item in/out of the multi-selection (use when no conflicting borrow of self.events).
+    pub(super) fn toggle_multi_select(&mut self, s: Selected) {
+        toggle_multi((&mut self.selected, &mut self.extra_selected), s);
+    }
+
+    // Delete everything in the current multi-selection as one undo step.
+    pub(super) fn delete_selected(&mut self) {
+        let ev_ids: Vec<Uuid> = self.selected.iter().chain(self.extra_selected.iter())
+            .filter_map(|s| if let Selected::Event(id) = s { Some(*id) } else { None })
+            .collect();
+        let conn_ids: Vec<Uuid> = self.selected.iter().chain(self.extra_selected.iter())
+            .filter_map(|s| if let Selected::Connection(id) = s { Some(*id) } else { None })
+            .collect();
+        if ev_ids.is_empty() && conn_ids.is_empty() { return; }
+
+        let mut ops: Vec<UndoOp> = Vec::new();
+        for doc in EventDoc::all(&self.db).query().unwrap_or_default() {
+            if ev_ids.contains(&doc.contents.info.id) {
+                ops.push(UndoOp::DeleteEvent(doc.contents.clone()));
+                doc.delete(&self.db).ok();
+            }
+        }
+        for doc in ConnectionDoc::all(&self.db).query().unwrap_or_default() {
+            if conn_ids.contains(&doc.contents.info.id) {
+                ops.push(UndoOp::DeleteConnection(doc.contents.clone()));
+                doc.delete(&self.db).ok();
+            }
+        }
+        if !ops.is_empty() { self.push_undo(UndoOp::Multi(ops)); }
+        self.selected = None;
+        self.extra_selected.clear();
+        self.reload();
+    }
+
+    // Select all currently visible events and connections.
+    pub(super) fn select_all_visible(&mut self) {
+        let mut all: Vec<Selected> = self.events.iter()
+            .filter(|e| event_visible(e, &self.tags, &self.filter))
+            .map(|e| Selected::Event(e.info.id))
+            .chain(self.connections.iter()
+                .filter(|c| connection_visible(c, &self.tags, &self.filter))
+                .map(|c| Selected::Connection(c.info.id)))
+            .collect();
+        self.selected = all.pop();
+        self.extra_selected = all.into_iter().collect();
     }
 
     pub fn undo(&mut self) {
@@ -596,6 +739,7 @@ impl App {
         for ev_import in data.events {
             let mut ev = EventDoc::new(ev_import.name.clone(), source_doc.id);
             ev.time = ev_import.time;
+            ev.info.description = ev_import.description;
             for tag_path in &ev_import.tags {
                 let tid = self.find_or_create_tag(tag_path);
                 if tid != Uuid::nil() { ev.info.tags.insert(tid); }
@@ -810,6 +954,7 @@ impl App {
         let tag_docs = TagDoc::all(&self.db).query().unwrap_or_default();
         for doc in tag_docs { doc.delete(&self.db).ok(); }
         self.selected = None;
+        self.extra_selected.clear();
         self.reload();
     }
 
@@ -867,13 +1012,18 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
 
-        let (do_undo, do_redo, do_test_panel) = ctx.input(|i| (
+        let no_focus = !ctx.memory(|m| m.focused().is_some());
+        let (do_undo, do_redo, do_test_panel, do_select_all, do_delete_multi) = ctx.input(|i| (
             self.keybinds.undo.matches(i),
             self.keybinds.redo.matches(i),
             self.keybinds.test_panel.matches(i),
+            no_focus && i.modifiers.ctrl && i.key_pressed(egui::Key::A),
+            no_focus && !self.extra_selected.is_empty() && self.keybinds.delete.matches(i),
         ));
         if do_undo { self.undo(); }
         if do_redo { self.redo(); }
+        if do_select_all { self.select_all_visible(); }
+        if do_delete_multi { self.delete_selected(); }
         if do_test_panel {
             if self.show_test_panel { self.close_test_panel(); }
             else { self.show_test_panel = true; }

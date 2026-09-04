@@ -70,6 +70,7 @@ impl SourcePlugin for YtCommentsPlugin {
                     name: ev_name.clone(),
                     time,
                     tags: vec![format!("youtube::{}", video_id)],
+                    description: String::new(),
                 });
 
                 for m in mention_re.find_iter(&entry.text) {

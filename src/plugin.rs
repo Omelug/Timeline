@@ -18,6 +18,7 @@ pub struct EventImport {
     pub name: String,
     pub time: Option<DateTime<Utc>>,
     pub tags: Vec<String>,
+    pub description: String,
 }
 
 pub struct ConnectionImport {

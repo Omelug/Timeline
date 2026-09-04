@@ -36,7 +36,7 @@ impl SourcePlugin for TxtPlugin {
                 if name.is_empty() { continue; }
                 let time = parts.get(1).and_then(|t| parse_time(t.trim()));
                 let tags = parse_tags(parts.get(2).copied().unwrap_or(""));
-                events.push(EventImport { name, time, tags });
+                events.push(EventImport { name, time, tags, description: String::new() });
             } else if let Some(rest) = line.strip_prefix("Conn:") {
                 let parts: Vec<&str> = rest.splitn(3, '\t').collect();
                 let name = parts.first().copied().unwrap_or("").trim().to_string();
