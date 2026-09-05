@@ -81,17 +81,13 @@ impl App {
                             )
                             .id_salt(info.id)
                             .show(ui, |ui| {
-                                    ScrollArea::vertical()
-                                        .max_height(200.0)
-                                        .id_salt(("log_scroll", info.id))
-                                        .stick_to_bottom(true)
-                                        .show(ui, |ui| {
-                                            for entry in &info.log {
-                                                ui.label(egui::RichText::new(entry).small().monospace());
-                                            }
-                                        });
-                                }
-                            );
+                                let mut text = info.log.join("\n");
+                                egui::TextEdit::multiline(&mut text)
+                                    .desired_width(f32::INFINITY)
+                                    .desired_rows(8)
+                                    .font(egui::TextStyle::Monospace)
+                                    .show(ui);
+                            });
                         }
                     });
                     ui.add_space(2.0);

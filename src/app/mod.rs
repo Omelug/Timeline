@@ -683,6 +683,7 @@ impl App {
         let mut next_order = local_tags.iter().map(|t| t.order).max().unwrap_or(0) + 1;
         let mut prefix: Vec<Uuid> = vec![];
         let mut final_id = Uuid::nil();
+        let mut created = false;
         for part in &parts {
             if let Some(t) = local_tags.iter().find(|t| t.name.as_str() == *part && t.prefix == prefix) {
                 final_id = t.id;
@@ -695,10 +696,11 @@ impl App {
                 final_id = tag.id;
                 local_tags.push(tag.clone());
                 tag.push_into(&self.db).ok();
+                created = true;
             }
             prefix.push(final_id);
         }
-        self.reload();
+        if created { self.reload(); }
         final_id
     }
 
@@ -734,19 +736,36 @@ impl App {
         }
         self.reload();
 
+        let mut existing_by_name: HashMap<String, _> = EventDoc::all(&self.db)
+            .query().unwrap_or_default()
+            .into_iter()
+            .filter(|d| d.contents.sources.contains(&source_doc.id))
+            .map(|d| (d.contents.info.name.clone(), d))
+            .collect();
+
         let mut name_to_uuid: HashMap<String, Uuid> = HashMap::new();
         let mut events_added = 0;
         for ev_import in data.events {
-            let mut ev = EventDoc::new(ev_import.name.clone(), source_doc.id);
-            ev.time = ev_import.time;
-            ev.info.description = ev_import.description;
+            let mut tags_set = std::collections::HashSet::new();
             for tag_path in &ev_import.tags {
                 let tid = self.find_or_create_tag(tag_path);
-                if tid != Uuid::nil() { ev.info.tags.insert(tid); }
+                if tid != Uuid::nil() { tags_set.insert(tid); }
             }
-            name_to_uuid.insert(ev_import.name, ev.info.id);
-            ev.push_into(&self.db).ok();
-            events_added += 1;
+            if let Some(mut doc) = existing_by_name.remove(&ev_import.name) {
+                doc.contents.time = ev_import.time;
+                doc.contents.info.description = ev_import.description;
+                doc.contents.info.tags = tags_set;
+                name_to_uuid.insert(ev_import.name, doc.contents.info.id);
+                doc.update(&self.db).ok();
+            } else {
+                let mut ev = EventDoc::new(ev_import.name.clone(), source_doc.id);
+                ev.time = ev_import.time;
+                ev.info.description = ev_import.description;
+                ev.info.tags = tags_set;
+                name_to_uuid.insert(ev_import.name, ev.info.id);
+                ev.push_into(&self.db).ok();
+                events_added += 1;
+            }
         }
 
         let mut connections_added = 0;

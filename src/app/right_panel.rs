@@ -316,8 +316,9 @@ impl App {
             ui.separator();
             ui.label("Name:");
             ui.text_edit_singleline(&mut self.edit_name);
-            ui.label("Description (markdown):");
-            ui.text_edit_multiline(&mut self.edit_desc);
+            egui::CollapsingHeader::new("📝 Description").default_open(false).show(ui, |ui| {
+                ui.text_edit_multiline(&mut self.edit_desc);
+            });
             if ctx.input(|i| self.keybinds.save.matches(i))   { *do_save = Some(id); }
             if ctx.input(|i| self.keybinds.delete.matches(i)) { *do_delete = Some(id); }
             ui.horizontal(|ui| {
@@ -493,13 +494,15 @@ impl App {
             });
 
             ui.collapsing("🏷 Tags", |ui| {
-                let tag_ids: Vec<Uuid> = e.info.tags.iter().copied().collect();
                 let all_tags = self.tags.clone();
-                for tid in &tag_ids {
+                let mut tag_display: Vec<(Uuid, String)> = e.info.tags.iter().copied()
+                    .filter_map(|tid| all_tags.iter().find(|t| t.id == tid)
+                        .map(|t| (tid, t.full_name(&all_tags))))
+                    .collect();
+                tag_display.sort_by(|a, b| a.1.cmp(&b.1));
+                for (tid, tname) in &tag_display {
                     ui.horizontal(|ui| {
-                        let tname = all_tags.iter().find(|t| t.id == *tid)
-                            .map(|t| t.full_name(&all_tags)).unwrap_or_else(|| "?".into());
-                        ui.label(&tname);
+                        ui.label(tname);
                         if ui.small_button("-").clicked() {
                             self.update_event(id, |ev| { ev.info.tags.remove(tid); });
                         }
@@ -558,8 +561,9 @@ impl App {
                     self.edit_conn_type = Some(ct.id);
                 }
             }
-            ui.label("Description (markdown):");
-            ui.text_edit_multiline(&mut self.edit_desc);
+            egui::CollapsingHeader::new("📝 Description").default_open(false).show(ui, |ui| {
+                ui.text_edit_multiline(&mut self.edit_desc);
+            });
             if ctx.input(|i| self.keybinds.save.matches(i))   { *do_save = Some(id); }
             if ctx.input(|i| self.keybinds.delete.matches(i)) { *do_delete = Some(id); }
             ui.horizontal(|ui| {
@@ -632,13 +636,15 @@ impl App {
 
             ui.collapsing("🏷 Tags", |ui| {
                 let cid = id;
-                let tag_ids: Vec<Uuid> = c.info.tags.iter().copied().collect();
                 let all_tags = self.tags.clone();
-                for tid in &tag_ids {
+                let mut tag_display: Vec<(Uuid, String)> = c.info.tags.iter().copied()
+                    .filter_map(|tid| all_tags.iter().find(|t| t.id == tid)
+                        .map(|t| (tid, t.full_name(&all_tags))))
+                    .collect();
+                tag_display.sort_by(|a, b| a.1.cmp(&b.1));
+                for (tid, tname) in &tag_display {
                     ui.horizontal(|ui| {
-                        let tname = all_tags.iter().find(|t| t.id == *tid)
-                            .map(|t| t.full_name(&all_tags)).unwrap_or_else(|| "?".into());
-                        ui.label(&tname);
+                        ui.label(tname);
                         if ui.small_button("-").clicked() {
                             self.update_connection(cid, |conn| { conn.info.tags.remove(tid); });
                         }

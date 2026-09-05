@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 pub mod db;
 pub mod scraper;
-pub mod spec_map;
+pub use crate::plugins::spec_map;
 pub mod worker;
 #[cfg(test)]
 mod tests;
@@ -53,41 +53,55 @@ impl SourcePlugin for GsmarenaPlugin {
         });
 
         // ── Cached brands ─────────────────────────────────────────────────────
-        if let Ok(pdb) = db::PluginDb::open(ctx.project_path) {
-            let brand_count = pdb.brand_count();
-            if brand_count > 0 {
-                ui.add_space(8.0);
-                ui.collapsing(format!("Cached brands ({brand_count})"), |ui| {
-                    if let Ok(brands) = pdb.get_brands() {
-                        egui::ScrollArea::vertical().max_height(200.0).id_salt("gsmarena_brands").show(ui, |ui| {
-                            egui::Grid::new("brands_grid").num_columns(3).spacing([8.0, 2.0]).show(ui, |ui| {
-                                for brand in &brands {
-                                    let phones = pdb.phone_count_for_brand(&brand.id);
-                                    let details = pdb.detail_count_for_brand(&brand.id);
-                                    ui.label(&brand.name);
-                                    ui.label(egui::RichText::new(
-                                        if details > 0 { format!("{phones} phones, {details} with details") }
-                                        else { format!("{phones} phones") }
-                                    ).small().weak());
-                                    let bid = brand.id.clone();
-                                    let bname = brand.name.clone();
-                                    if ui.small_button("Import →").clicked() {
-                                        let path = ctx.project_path.to_path_buf();
-                                        let queue = ctx.import_queue.clone();
-                                        ctx.workers.spawn(
-                                            format!("gsmarena::cache::{}", bid.to_lowercase()),
-                                            "gsmarena_api",
-                                            serde_json::json!({ "kind": "import_cache", "brand_id": bid, "brand_name": bname }).to_string(),
-                                            move |h| worker::run_import_from_cache(bid, bname, path, queue, h),
-                                        );
-                                    }
-                                    ui.end_row();
-                                }
-                            });
-                        });
+        // Cache brand list in state to avoid opening SQLite every frame.
+        let refresh = ui.small_button("⟳").on_hover_text("Refresh brand list").clicked();
+        if refresh || !state.contains_key("gsmarena_api::_brands_json") {
+            if let Ok(pdb) = db::PluginDb::open_ro(ctx.project_path) {
+                #[derive(serde::Serialize, serde::Deserialize)]
+                struct BrandCache { name: String, id: String, phones: usize, details: usize }
+                let list: Vec<BrandCache> = pdb.get_brands().unwrap_or_default().into_iter().map(|b| {
+                    BrandCache {
+                        phones: pdb.phone_count_for_brand(&b.id) as usize,
+                        details: pdb.detail_count_for_brand(&b.id) as usize,
+                        name: b.name, id: b.id,
                     }
-                });
+                }).collect();
+                state.insert("gsmarena_api::_brands_json".into(), serde_json::to_string(&list).unwrap_or_default());
             }
+        }
+        #[derive(serde::Serialize, serde::Deserialize, Clone)]
+        struct BrandCache { name: String, id: String, phones: usize, details: usize }
+        let brands: Vec<BrandCache> = state.get("gsmarena_api::_brands_json")
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default();
+        if !brands.is_empty() {
+            ui.add_space(8.0);
+            ui.collapsing(format!("Cached brands ({})", brands.len()), |ui| {
+                egui::ScrollArea::vertical().max_height(200.0).id_salt("gsmarena_brands").show(ui, |ui| {
+                    egui::Grid::new("brands_grid").num_columns(3).spacing([8.0, 2.0]).show(ui, |ui| {
+                        for brand in &brands {
+                            ui.label(&brand.name);
+                            ui.label(egui::RichText::new(
+                                if brand.details > 0 { format!("{} phones, {} with details", brand.phones, brand.details) }
+                                else { format!("{} phones", brand.phones) }
+                            ).small().weak());
+                            let bid = brand.id.clone();
+                            let bname = brand.name.clone();
+                            if ui.small_button("Import →").clicked() {
+                                let path = ctx.project_path.to_path_buf();
+                                let queue = ctx.import_queue.clone();
+                                ctx.workers.spawn(
+                                    format!("gsmarena::cache::{}", bid.to_lowercase()),
+                                    "gsmarena_api",
+                                    serde_json::json!({ "kind": "import_cache", "brand_id": bid, "brand_name": bname }).to_string(),
+                                    move |h| worker::run_import_from_cache(bid, bname, path, queue, h),
+                                );
+                            }
+                            ui.end_row();
+                        }
+                    });
+                });
+            });
         }
 
         // ── Plugin settings ───────────────────────────────────────────────────
@@ -95,27 +109,27 @@ impl SourcePlugin for GsmarenaPlugin {
         let mut save_to_db = false;
         ui.collapsing("Plugin settings", |ui| {
             egui::Grid::new("gsmarena_cfg").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-                ui.label("Brand list TTL (days, 0=never):");
+                ui.label("Brand list TTL (days, 0=never, -1=always refresh):");
                 let v = state.entry("gsmarena_api::brands_ttl".to_string()).or_insert_with(|| {
-                    db::PluginDb::open(ctx.project_path).ok()
+                    db::PluginDb::open_ro(ctx.project_path).ok()
                         .and_then(|d| d.get_setting("brands_ttl_days"))
                         .unwrap_or_else(|| "7".into())
                 });
                 if ui.text_edit_singleline(v).lost_focus() { save_to_db = true; }
                 ui.end_row();
 
-                ui.label("Phone list TTL (days, 0=never):");
+                ui.label("Phone list TTL (days, 0=never, -1=always refresh):");
                 let v = state.entry("gsmarena_api::phones_ttl".to_string()).or_insert_with(|| {
-                    db::PluginDb::open(ctx.project_path).ok()
+                    db::PluginDb::open_ro(ctx.project_path).ok()
                         .and_then(|d| d.get_setting("phones_ttl_days"))
                         .unwrap_or_else(|| "0".into())
                 });
                 if ui.text_edit_singleline(v).lost_focus() { save_to_db = true; }
                 ui.end_row();
 
-                ui.label("Detail TTL (days, 0=never):");
+                ui.label("Detail TTL (days, 0=never, -1=always refresh):");
                 let v = state.entry("gsmarena_api::details_ttl".to_string()).or_insert_with(|| {
-                    db::PluginDb::open(ctx.project_path).ok()
+                    db::PluginDb::open_ro(ctx.project_path).ok()
                         .and_then(|d| d.get_setting("details_ttl_days"))
                         .unwrap_or_else(|| "0".into())
                 });
@@ -124,7 +138,7 @@ impl SourcePlugin for GsmarenaPlugin {
 
                 ui.label("Fetch phone details (slow, ~1 req/phone):");
                 let fetch_details = state.entry("gsmarena_api::fetch_details".to_string()).or_insert_with(|| {
-                    db::PluginDb::open(ctx.project_path).ok()
+                    db::PluginDb::open_ro(ctx.project_path).ok()
                         .and_then(|d| d.get_setting("fetch_details"))
                         .unwrap_or_else(|| "true".into())
                 });
@@ -137,7 +151,7 @@ impl SourcePlugin for GsmarenaPlugin {
 
                 ui.label("Download delay between requests (seconds):");
                 let v = state.entry("gsmarena_api::download_delay_secs".to_string()).or_insert_with(|| {
-                    db::PluginDb::open(ctx.project_path).ok()
+                    db::PluginDb::open_ro(ctx.project_path).ok()
                         .and_then(|d| d.get_setting("download_delay_secs"))
                         .unwrap_or_else(|| "3".into())
                 });
@@ -146,7 +160,7 @@ impl SourcePlugin for GsmarenaPlugin {
 
                 ui.label("Pause worker on rate limit:");
                 let pause_on_rl = state.entry("gsmarena_api::pause_on_ratelimit".to_string()).or_insert_with(|| {
-                    db::PluginDb::open(ctx.project_path).ok()
+                    db::PluginDb::open_ro(ctx.project_path).ok()
                         .and_then(|d| d.get_setting("pause_on_ratelimit"))
                         .unwrap_or_else(|| "true".into())
                 });
@@ -179,6 +193,10 @@ impl SourcePlugin for GsmarenaPlugin {
         (None, false)
     }
 
+    fn import_url(&self, _url: &str, _settings: &HashMap<String, String>) -> Result<Vec<ImportData>, String> {
+        Err("Use 'Import brand', 'Download all', or cache import buttons to start a worker".into())
+    }
+
     fn try_respawn(&self, name: &str, args: &str, ctx: &PluginCtx) -> bool {
         let v: serde_json::Value = serde_json::from_str(args).unwrap_or_default();
         match v["kind"].as_str() {
@@ -209,9 +227,5 @@ impl SourcePlugin for GsmarenaPlugin {
             }
             _ => false,
         }
-    }
-
-    fn import_url(&self, _url: &str, _settings: &HashMap<String, String>) -> Result<Vec<ImportData>, String> {
-        Err("Use 'Import brand', 'Download all', or cache import buttons to start a worker".into())
     }
 }

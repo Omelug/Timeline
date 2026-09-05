@@ -1,15 +1,18 @@
 # GSMArena spec → tag mapping.
 # Rules run in order; each emits tag_prefix::extracted_value on match.
-# Override by placing gsmarena_spec_map.toml in the project directory.
+# Override by placing gsmarena_api_spec_map.toml in the project directory.
 #
 # Modes:
-#   contains_any   — emit one tag per substring found in value (use `replace` for char substitutions)
+#   contains_any   — emit one tag per substring found in value (use `replace` for renaming)
 #   regex          — capture group 1 becomes the tag value (strip_chars, suffix, first_variant)
 #   first_words    — first n words of value joined by sep
 #   keyword_prefix — find keyword in value, extract to stop_at
+#   keyword_split  — like keyword_prefix but splits brand::model (e.g. Snapdragon::8_Gen_3)
 #   bool_yes       — if value contains "yes", emit prefix::yes
 #   leading_gb     — leading storage GB (skips if value is only RAM)
-#   block          — emit prefix::key::value for every key in the category (key field ignored)
+#   block          — emit prefix::key::value for every key in the category
+
+# ── Network ───────────────────────────────────────────────────────────────────
 
 [[rules]]
 category = "Network"
@@ -19,14 +22,7 @@ mode = "contains_any"
 values = ["5G", "LTE", "HSPA+", "HSPA", "GSM", "CDMA", "NR"]
 replace = [["+", "plus"]]
 
-[[rules]]
-category = "Battery"
-key = "Type"
-tag_prefix = "gsmarena::battery"
-mode = "regex"
-pattern = '(\d[\d,]+)\s*mAh'
-strip_chars = ","
-suffix = "mAh"
+# ── Platform ──────────────────────────────────────────────────────────────────
 
 [[rules]]
 category = "Platform"
@@ -45,6 +41,31 @@ keywords = ["Snapdragon", "Dimensity", "Exynos", "Apple", "Kirin", "Helio", "Ten
 stop_at = " ("
 sep = "_"
 
+# Chipset manufacturer (Qualcomm, Samsung, MediaTek, Apple, Google, Unisoc…)
+[[rules]]
+category = "Platform"
+key = "Chipset"
+tag_prefix = "gsmarena::chipset"
+mode = "contains_any"
+values = ["Qualcomm", "Samsung", "MediaTek", "Apple", "Google", "Unisoc", "HiSilicon", "NVIDIA"]
+
+# Qualcomm SoC model number (SM####) → gsmarena::chipset::Qualcomm::SM8845
+[[rules]]
+category = "Platform"
+key = "Chipset"
+tag_prefix = "gsmarena::chipset::Qualcomm"
+mode = "regex"
+pattern = '(SM\d{4,5})'
+
+[[rules]]
+category = "Platform"
+key = "GPU"
+tag_prefix = "gsmarena::platform::gpu"
+mode = "first_words"
+n = 1
+
+# ── Memory ────────────────────────────────────────────────────────────────────
+
 [[rules]]
 category = "Memory"
 key = "Internal"
@@ -60,6 +81,8 @@ key = "Internal"
 tag_prefix = "gsmarena::storage"
 mode = "leading_gb"
 
+# ── Display ───────────────────────────────────────────────────────────────────
+
 [[rules]]
 category = "Display"
 key = "Size"
@@ -68,11 +91,91 @@ mode = "regex"
 pattern = '(\d+\.?\d*)\s*inches'
 suffix = '"'
 
+# Panel type — LTPO/AMOLED/OLED/IPS/LCD etc. (emits all matching substrings)
+# Note: "AMOLED" also matches "OLED" since it contains it — this is intentional
+# (an AMOLED phone correctly gets both display::type::AMOLED and display::type::OLED).
+[[rules]]
+category = "Display"
+key = "Type"
+tag_prefix = "gsmarena::display::type"
+mode = "contains_any"
+values = ["LTPO", "Super AMOLED", "AMOLED", "OLED", "IPS LCD", "IPS", "TFT LCD", "TFT", "LTPS", "PLS"]
+
+[[rules]]
+category = "Display"
+key = "Type"
+tag_prefix = "gsmarena::display::hz"
+mode = "regex"
+pattern = '(\d+)Hz'
+suffix = "Hz"
+
+[[rules]]
+category = "Display"
+key = "Resolution"
+tag_prefix = "gsmarena::display::ppi"
+mode = "regex"
+pattern = '~?(\d+)\s*ppi'
+suffix = "ppi"
+
+# ── Battery ───────────────────────────────────────────────────────────────────
+
+[[rules]]
+category = "Battery"
+key = "Type"
+tag_prefix = "gsmarena::battery"
+mode = "regex"
+pattern = '(\d[\d,]+)\s*mAh'
+strip_chars = ","
+suffix = "mAh"
+
+[[rules]]
+category = "Battery"
+key = "Charging"
+tag_prefix = "gsmarena::battery::charging"
+mode = "regex"
+pattern = '^(\d+)W'
+suffix = "W"
+
+# ── Comms ─────────────────────────────────────────────────────────────────────
+
 [[rules]]
 category = "Comms"
 key = "NFC"
 tag_prefix = "gsmarena::nfc"
 mode = "bool_yes"
+
+[[rules]]
+category = "Comms"
+key = "Infrared port"
+tag_prefix = "gsmarena::comms::ir"
+mode = "bool_yes"
+
+[[rules]]
+category = "Comms"
+key = "Bluetooth"
+tag_prefix = "gsmarena::comms::bluetooth"
+mode = "regex"
+pattern = '^(\d+\.\d+)'
+
+# Wi-Fi generation — emits all supported standards (a wifi::7 phone also gets wifi::6 etc.)
+[[rules]]
+category = "Comms"
+key = "WLAN"
+tag_prefix = "gsmarena::comms::wifi"
+mode = "contains_any"
+values = ["/7", "/6E", "/6", "/ac", "/n"]
+replace = [["/7","7"],["/6E","6E"],["/6","6"],["/ac","5"],["/n","4"]]
+
+# Wi-Fi 802.11 protocol designations — " a/" matches "802.11 a/b..." (space+a+slash)
+[[rules]]
+category = "Comms"
+key = "WLAN"
+tag_prefix = "gsmarena::comms::wifi"
+mode = "contains_any"
+values = [" a/", "/b", "/g", "/n", "/ac", "/6E", "/6", "/7"]
+replace = [[" a/","802.11a"],["/b","802.11b"],["/g","802.11g"],["/n","802.11n"],["/ac","802.11ac"],["/6E","802.11ax_6GHz"],["/6","802.11ax"],["/7","802.11be"]]
+
+# ── Camera ────────────────────────────────────────────────────────────────────
 
 [[rules]]
 category = "Main Camera"
@@ -90,7 +193,30 @@ pattern = '(\d+)\s*MP'
 suffix = "MP"
 try_keys = ["Single", "Dual", "Triple", "Quad"]
 
-# Block mode: uncomment to emit gsmarena::launch::key::value for every Launch field
+[[rules]]
+category = "Selfie camera"
+tag_prefix = "gsmarena::camera::selfie"
+mode = "regex"
+pattern = '(\d+)\s*MP'
+suffix = "MP"
+try_keys = ["Single", "Dual", "Triple"]
+
+# ── Sound ─────────────────────────────────────────────────────────────────────
+
+[[rules]]
+category = "Sound"
+key = "3.5mm jack"
+tag_prefix = "gsmarena::sound::jack"
+mode = "bool_yes"
+
+[[rules]]
+category = "Sound"
+key = "Loudspeaker"
+tag_prefix = "gsmarena::sound"
+mode = "contains_any"
+values = ["stereo"]
+
+# ── Block mode example (uncomment to emit gsmarena::launch::key::value for all Launch fields) ──
 # [[rules]]
 # category = "Launch"
 # tag_prefix = "gsmarena::launch"

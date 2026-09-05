@@ -1,7 +1,12 @@
 use super::scraper::{parse_brands, parse_phones_page, parse_announced_date, parse_phone_detail, test_html};
-use super::spec_map::specs_to_tags;
+use super::spec_map::{apply_rules, SpecMap};
 use super::db::PluginDb;
 use std::collections::HashMap;
+
+fn specs_to_tags(specs: &HashMap<String, HashMap<String, String>>) -> Vec<String> {
+    let smap: SpecMap = toml::from_str(include_str!("spec_map.toml")).unwrap();
+    apply_rules(&smap.rules, specs)
+}
 
 // ── Scraper unit tests ────────────────────────────────────────────────────────
 
@@ -174,7 +179,7 @@ fn tempdir() -> std::path::PathBuf {
 #[ignore]
 fn test_fetch_real_brands() {
     let html = super::scraper::get_raw(&format!("{}/makers.php3", super::scraper::BASE)).unwrap();
-    let brands = super::scraper::parse_brands(&html).unwrap();
+    let brands = parse_brands(&html).unwrap();
     assert!(!brands.is_empty());
     assert!(brands.iter().any(|b| b.name.to_lowercase().contains("samsung")));
     println!("Fetched {} brands. First 5: {:?}", brands.len(),
@@ -183,20 +188,34 @@ fn test_fetch_real_brands() {
 
 #[test]
 #[ignore]
-fn test_fetch_real_samsung_phones() {
-    let phones = super::scraper::fetch_brand_phones("samsung-phones-9").unwrap();
-    assert!(!phones.is_empty());
-    println!("Fetched {} Samsung phones. First: {:?}", phones.len(),
-        phones.first().map(|p| (&p.name, p.announced_year)));
+fn test_pagination_debug() {
+    std::thread::sleep(std::time::Duration::from_secs(30));
+    let html = match super::scraper::get_raw("https://www.gsmarena.com/samsung-phones-9.php") {
+        Ok(h) => h,
+        Err(e) => { println!("Fetch failed: {e}"); return; }
+    };
+    let (phones, next) = super::scraper::parse_phones_page(&html).unwrap_or_default();
+    println!("Phones on page 1: {}", phones.len());
+    println!("Next URL: {:?}", next);
+    // Print all <a> tags that look like pagination
+    for needle in &["pages-next", "pages-prev", "pages", "pagination", "page-next", "nav-pages", "nextpg"] {
+        if let Some(pos) = html.find(needle) {
+            println!("Found '{}': {}", needle, &html[pos.saturating_sub(30)..html.len().min(pos+200)]);
+        }
+    }
 }
 
 #[test]
 #[ignore]
 fn test_fetch_real_phone_detail() {
-    let html = super::scraper::get_raw("https://www.gsmarena.com/samsung_galaxy_s24-12487.php").unwrap();
-    let detail = super::scraper::parse_phone_detail(&html);
+    let html = match super::scraper::get_raw("https://www.gsmarena.com/oneplus_12-12195.php") {
+        Ok(h) => h,
+        Err(e) if e == "RATELIMIT" => { println!("Rate limited — skip"); return; }
+        Err(e) => panic!("{e}"),
+    };
+    let detail = parse_phone_detail(&html);
     println!("Categories: {:?}", detail.specs.keys().collect::<Vec<_>>());
-    let tags = super::spec_map::specs_to_tags(&detail.specs);
+    let tags = specs_to_tags(&detail.specs);
     println!("Tags: {tags:?}");
     assert!(!tags.is_empty());
 }

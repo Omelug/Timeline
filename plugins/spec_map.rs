@@ -17,7 +17,7 @@ pub struct SpecRule {
     #[serde(default)] pub suffix: String,
     #[serde(default)] pub strip_chars: String,
     #[serde(default)] pub first_variant: bool,
-    // first_words / keyword_prefix
+    // first_words / keyword_split / keyword_prefix
     #[serde(default = "two")] pub n: usize,
     #[serde(default = "underscore")] pub sep: String,
     #[serde(default)] pub keywords: Vec<String>,
@@ -33,16 +33,14 @@ pub struct SpecMap {
 }
 
 impl SpecMap {
-    pub fn embedded() -> Self {
-        toml::from_str(include_str!("spec_map.toml")).expect("embedded spec_map.toml is invalid")
-    }
-
-    pub fn load(project_path: &Path) -> Self {
-        let path = project_path.join("gsmarena_spec_map.toml");
+    /// Load plugin-specific override from `{project}/{plugin_id}_spec_map.toml`, falling back to
+    /// `default_toml` (typically `include_str!("spec_map.toml")` from the plugin directory).
+    pub fn load(project_path: &Path, plugin_id: &str, default_toml: &str) -> Self {
+        let path = project_path.join(format!("{plugin_id}_spec_map.toml"));
         if let Ok(s) = std::fs::read_to_string(&path) {
             if let Ok(m) = toml::from_str(&s) { return m; }
         }
-        Self::embedded()
+        toml::from_str(default_toml).expect("embedded spec_map.toml is invalid")
     }
 }
 
@@ -127,8 +125,7 @@ fn apply_extract(rule: &SpecRule, value: &str, tags: &mut Vec<String>) {
                 }
             }
         }
-        // Like keyword_prefix but splits brand and model into separate tag segments:
-        // "Snapdragon 8 Gen 3" → prefix::Snapdragon::8_Gen_3
+        // Like keyword_prefix but splits brand and model: "Snapdragon 8 Gen 3" → prefix::Snapdragon::8_Gen_3
         "keyword_split" => {
             for kw in &rule.keywords {
                 if let Some(pos) = value.find(kw.as_str()) {
@@ -157,7 +154,6 @@ fn apply_extract(rule: &SpecRule, value: &str, tags: &mut Vec<String>) {
             }
         }
         "leading_gb" => {
-            // Extract leading storage GB; skip if the leading GB value is RAM itself
             let text = value.split(',').next().unwrap_or(value).trim();
             if let Ok(re) = regex::Regex::new(r"^(\d+)\s*GB") {
                 if let Some(cap) = re.captures(text) {
@@ -172,7 +168,7 @@ fn apply_extract(rule: &SpecRule, value: &str, tags: &mut Vec<String>) {
     }
 }
 
-fn sanitize(s: &str) -> String {
+pub fn sanitize(s: &str) -> String {
     let mut prev = '_';
     s.trim()
         .chars()
@@ -221,10 +217,4 @@ fn write_cat(md: &mut String, cat: &str, kvs: &HashMap<String, String>) {
         writeln!(md, "| {} | {} |", k, kvs[k]).ok();
     }
     writeln!(md).ok();
-}
-
-// Convenience wrapper using the embedded default config (used in tests)
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn specs_to_tags(specs: &HashMap<String, HashMap<String, String>>) -> Vec<String> {
-    apply_rules(&SpecMap::embedded().rules, specs)
 }

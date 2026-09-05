@@ -38,6 +38,16 @@ pub struct PhoneDetailRow {
 }
 
 impl PluginDb {
+    /// Read-only open — no DDL, safe to call every frame.
+    pub fn open_ro(project_path: &Path) -> Result<Self> {
+        use rusqlite::OpenFlags;
+        let conn = Connection::open_with_flags(
+            project_path.join("gsmarena.db"),
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        Ok(Self { conn })
+    }
+
     pub fn open(project_path: &Path) -> Result<Self> {
         let conn = Connection::open(project_path.join("gsmarena.db"))?;
         conn.execute_batch("
@@ -185,6 +195,14 @@ impl PluginDb {
             "SELECT fetched_at FROM phone_details WHERE phone_id=?1",
             params![phone_id], |r| r.get::<_,i64>(0),
         ).ok().map(ts)
+    }
+
+    /// Delete phone_details rows with empty specs so they will be re-fetched.
+    pub fn clear_empty_phone_details(&self) -> Result<usize> {
+        Ok(self.conn.execute(
+            "DELETE FROM phone_details WHERE specs_json='{}' OR specs_json=''",
+            [],
+        )?)
     }
 
     pub fn detail_count_for_brand(&self, brand_id: &str) -> i64 {

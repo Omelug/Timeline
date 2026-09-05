@@ -1,3 +1,5 @@
+#[path = "../../plugins/spec_map.rs"]
+pub mod spec_map;
 #[path = "../../plugins/txt_source/mod.rs"]
 pub mod txt_source;
 #[path = "../../plugins/yt_comments/mod.rs"]

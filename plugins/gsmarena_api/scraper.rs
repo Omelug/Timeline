@@ -20,6 +20,9 @@ pub(crate) fn get_raw(url: &str) -> Result<String, String> {
             if html.len() < 1000 && html.contains("Too Many Requests") {
                 return Err("RATELIMIT".into());
             }
+            if html.contains("Just a moment") || html.contains("_cf_chl_") || html.contains("cf-browser-verification") {
+                return Err("CLOUDFLARE".into());
+            }
             Ok(html)
         }
         Err(ureq::Error::Status(code, _)) if code == 429 || code == 503 => Err("RATELIMIT".into()),
@@ -69,20 +72,6 @@ pub struct PhoneEntry {
     pub announced_month: Option<u32>,
 }
 
-pub fn fetch_brand_phones(brand_id: &str) -> Result<Vec<PhoneEntry>, String> {
-    let mut all = Vec::new();
-    let mut next_url: Option<String> = Some(format!("{BASE}/{brand_id}.php"));
-    while let Some(url) = next_url {
-        let html = get_raw(&url)?;
-        let (phones, next) = parse_phones_page(&html)?;
-        all.extend(phones);
-        next_url = next.map(|h| if h.starts_with("http") { h } else { format!("{BASE}/{h}") });
-        // ponytail: cap at 2000 — avoids broken pagination loops
-        if all.len() >= 2000 { break; }
-    }
-    Ok(all)
-}
-
 pub(crate) fn parse_phones_page(html: &str) -> Result<(Vec<PhoneEntry>, Option<String>), String> {
     let doc = Html::parse_document(html);
     let item_sel = Selector::parse("div.makers li > a").unwrap();
@@ -110,10 +99,24 @@ pub(crate) fn parse_phones_page(html: &str) -> Result<(Vec<PhoneEntry>, Option<S
         });
     }
 
-    let next = doc.select(&next_sel).next()
+    // GSMArena nav-pages: next button is <a class="prevnextbutton" title="Next page">.
+    // Disabled (last page) is <a class="prevnextbuttondis"> — no href to follow.
+    let next_href = doc.select(&next_sel).next()
+        .or_else(|| {
+            for sel_str in &[
+                r#"a.prevnextbutton[title="Next page"]"#,
+                "a.nextpg", "a[rel=next]", "li.pages-next > a",
+            ] {
+                if let Ok(s) = Selector::parse(sel_str) {
+                    if let Some(a) = doc.select(&s).next() { return Some(a); }
+                }
+            }
+            None
+        })
         .and_then(|a| a.value().attr("href"))
+        .filter(|h| !h.is_empty() && *h != "#")
         .map(str::to_string);
-    Ok((phones, next))
+    Ok((phones, next_href))
 }
 
 pub fn parse_announced_date(text: &str) -> (Option<i32>, Option<u32>) {
@@ -142,20 +145,20 @@ pub struct PhoneDetail {
 pub fn parse_phone_detail(html: &str) -> PhoneDetail {
     let doc = Html::parse_document(html);
 
-    // Real GSMArena structure: <div id="specs-list"> wraps <table> elements.
-    // Category headers: tr.thead, spec rows have td.ttl (key) and td.nfo (value).
-    let thead_sel = Selector::parse("tr.thead td, tr.thead th").unwrap();
-    let ttl_sel   = Selector::parse("td.ttl").unwrap();
-    let nfo_sel   = Selector::parse("td.nfo").unwrap();
-    let row_sel   = Selector::parse("#specs-list tr").unwrap();
+    // GSMArena structure: <div id="specs-list"> with <table> rows.
+    // Category label: <th scope="row" rowspan="N">Category</th> in the first row of each group.
+    // Spec rows have td.ttl (key) and td.nfo (value).
+    let th_sel  = Selector::parse("th[scope=row]").unwrap();
+    let ttl_sel = Selector::parse("td.ttl").unwrap();
+    let nfo_sel = Selector::parse("td.nfo").unwrap();
+    let row_sel = Selector::parse("#specs-list tr").unwrap();
 
     let mut specs: HashMap<String, HashMap<String, String>> = HashMap::new();
     let mut current_category = String::new();
 
     for row in doc.select(&row_sel) {
-        if let Some(header) = row.select(&thead_sel).next() {
-            current_category = header.text().collect::<String>().trim().to_string();
-            continue;
+        if let Some(th) = row.select(&th_sel).next() {
+            current_category = th.text().collect::<String>().trim().to_string();
         }
         if current_category.is_empty() { continue; }
 
@@ -210,25 +213,17 @@ pub mod test_html {
     pub const DETAIL_HTML: &str = r#"
         <html><body>
         <div id="specs-list">
-        <table>
+        <table cellspacing="0">
         <tbody>
-        <tr class="thead"><td colspan="2" id="network"><strong>Network</strong></td></tr>
-        <tr><td class="ttl"><a>Technology</a></td><td class="nfo">GSM / HSPA / LTE / 5G</td></tr>
-        <tr class="thead"><td colspan="2" id="launch"><strong>Launch</strong></td></tr>
-        <tr><td class="ttl"><a>Announced</a></td><td class="nfo">2024, January 17</td></tr>
-        <tr class="thead"><td colspan="2" id="platform"><strong>Platform</strong></td></tr>
-        <tr><td class="ttl"><a>OS</a></td><td class="nfo">Android 14, One UI 6.1</td></tr>
-        <tr><td class="ttl"><a>Chipset</a></td><td class="nfo">Qualcomm SM8650-AC Snapdragon 8 Gen 3 for Galaxy (3 nm)</td></tr>
-        <tr class="thead"><td colspan="2" id="memory"><strong>Memory</strong></td></tr>
-        <tr><td class="ttl"><a>Internal</a></td><td class="nfo">128GB 12GB RAM, 256GB 12GB RAM</td></tr>
-        <tr class="thead"><td colspan="2" id="battery"><strong>Battery</strong></td></tr>
-        <tr><td class="ttl"><a>Type</a></td><td class="nfo">Li-Ion 4000 mAh, non-removable</td></tr>
-        <tr class="thead"><td colspan="2" id="comms"><strong>Comms</strong></td></tr>
-        <tr><td class="ttl"><a>NFC</a></td><td class="nfo">Yes</td></tr>
-        <tr class="thead"><td colspan="2" id="display"><strong>Display</strong></td></tr>
-        <tr><td class="ttl"><a>Size</a></td><td class="nfo">6.2 inches, 94.0 cm2</td></tr>
-        <tr class="thead"><td colspan="2" id="main-camera"><strong>Main Camera</strong></td></tr>
-        <tr><td class="ttl"><a>Triple</a></td><td class="nfo">50 MP, f/1.8, 24mm (wide)</td></tr>
+        <tr class="tr-hover"><th rowspan="1" scope="row">Network</th><td class="ttl"><a>Technology</a></td><td class="nfo">GSM / HSPA / LTE / 5G</td></tr>
+        <tr class="tr-hover"><th rowspan="1" scope="row">Launch</th><td class="ttl"><a>Announced</a></td><td class="nfo">2024, January 17</td></tr>
+        <tr class="tr-hover"><th rowspan="2" scope="row">Platform</th><td class="ttl"><a>OS</a></td><td class="nfo">Android 14, One UI 6.1</td></tr>
+        <tr class="tr-hover"><td class="ttl"><a>Chipset</a></td><td class="nfo">Qualcomm SM8650-AC Snapdragon 8 Gen 3 for Galaxy (3 nm)</td></tr>
+        <tr class="tr-hover"><th rowspan="1" scope="row">Memory</th><td class="ttl"><a>Internal</a></td><td class="nfo">128GB 12GB RAM, 256GB 12GB RAM</td></tr>
+        <tr class="tr-hover"><th rowspan="1" scope="row">Battery</th><td class="ttl"><a>Type</a></td><td class="nfo">Li-Ion 4000 mAh, non-removable</td></tr>
+        <tr class="tr-hover"><th rowspan="1" scope="row">Comms</th><td class="ttl"><a>NFC</a></td><td class="nfo">Yes</td></tr>
+        <tr class="tr-hover"><th rowspan="1" scope="row">Display</th><td class="ttl"><a>Size</a></td><td class="nfo">6.2 inches, 94.0 cm2</td></tr>
+        <tr class="tr-hover"><th rowspan="1" scope="row">Main Camera</th><td class="ttl"><a>Triple</a></td><td class="nfo">50 MP, f/1.8, 24mm (wide)</td></tr>
         </tbody>
         </table>
         </div>

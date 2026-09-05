@@ -1,11 +1,11 @@
 use std::path::PathBuf;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use chrono::Utc;
+use chrono::{Utc, Datelike};
 use crate::workers::WorkerHandle;
 use crate::plugin::{ImportData, EventImport};
 use super::db::{PluginDb, Brand, Phone};
-use super::scraper::{self, fetch_brand_phones};
+use super::scraper::{self};
 use super::spec_map;
 
 pub type ImportQueue = Arc<Mutex<Vec<(String, ImportData)>>>;
@@ -25,7 +25,8 @@ fn download_delay_ms(db: &PluginDb) -> u64 {
     db.get_setting("download_delay_secs").and_then(|s| s.parse::<u64>().ok()).unwrap_or(3) * 1000
 }
 fn is_stale(fetched_at: Option<chrono::DateTime<Utc>>, ttl_days: i64) -> bool {
-    if ttl_days == 0 { return false; }
+    if ttl_days == 0 { return false; }   // 0 = never expire
+    if ttl_days < 0  { return true; }    // -1 = always re-fetch (no cache)
     match fetched_at {
         None => true,
         Some(t) => (Utc::now() - t).num_days() >= ttl_days,
@@ -42,6 +43,13 @@ pub(crate) fn fetch_with_retry(url: &str, handle: &WorkerHandle, pause_on_rl: bo
     loop {
         match scraper::get_raw(url) {
             Ok(html) => return Ok(html),
+            Err(e) if e == "CLOUDFLARE" => {
+                if handle.self_pause("⛔ Cloudflare protection detected — paused. Try again later or from a different network.") {
+                    return Err("cancelled".into());
+                }
+                delay_ms = 2_000;
+                attempt = 0;
+            }
             Err(e) if e == "RATELIMIT" => {
                 if pause_on_rl {
                     if handle.self_pause("⚠ Rate limited — paused. Resume when ready.") {
@@ -79,6 +87,19 @@ fn polite_delay(handle: &WorkerHandle, delay_ms: u64) -> bool {
     sleep_interruptible(handle, delay_ms)
 }
 
+/// Construct next-page URL by incrementing the `-pN` suffix.
+/// `samsung-phones-9.php` → `samsung-phones-9-p2.php`
+/// `samsung-phones-9-p2.php` → `samsung-phones-9-p3.php`
+fn url_next_page(url: &str) -> Option<String> {
+    let base = url.strip_suffix(".php")?;
+    if let Some((stem, n_str)) = base.rsplit_once("-p") {
+        if let Ok(n) = n_str.parse::<u32>() {
+            return Some(format!("{stem}-p{}.php", n + 1));
+        }
+    }
+    Some(format!("{base}-p2.php"))
+}
+
 // ── Brand list ────────────────────────────────────────────────────────────────
 
 fn ensure_brands(db: &PluginDb, handle: &WorkerHandle, pause_on_rl: bool) -> Result<Vec<Brand>, String> {
@@ -107,17 +128,45 @@ fn ensure_brand_phones(db: &PluginDb, brand: &Brand, handle: &WorkerHandle) -> R
     }
 
     handle.message(format!("Fetching phone list for {}…", brand.name));
-    let phones = fetch_brand_phones(&brand.id)?;
+
+    // Paginate using fetch_with_retry so rate limits are handled properly.
+    let pause_on_rl = db.get_setting("pause_on_ratelimit").as_deref() != Some("false");
+    let delay_ms = download_delay_ms(db);
+    let mut count = 0usize;
     let now = Utc::now();
-    for p in &phones {
-        db.upsert_phone(&Phone {
-            id: p.id.clone(), brand_id: brand.id.clone(), name: p.name.clone(),
-            url: Some(p.url.clone()), announced_year: p.announced_year,
-            announced_month: p.announced_month, fetched_at: now, updated_at: now,
-        }).map_err(|e| format!("DB: {e}"))?;
+    let mut next_url: Option<String> = Some(format!("{}/{}.php", scraper::BASE, brand.id));
+    while let Some(url) = next_url {
+        if handle.poll() { return Ok(count); }
+        handle.log(format!("GET {url}"));
+        let html = match fetch_with_retry(&url, handle, pause_on_rl) {
+            Ok(h) => h,
+            Err(e) if e == "HTTP 404" => break, // URL fallback went past last page
+            Err(e) => return Err(e),
+        };
+        let (phones, next) = scraper::parse_phones_page(&html)?;
+        if phones.is_empty() { break; } // past last page
+        for p in &phones {
+            db.upsert_phone(&Phone {
+                id: p.id.clone(), brand_id: brand.id.clone(), name: p.name.clone(),
+                url: Some(p.url.clone()), announced_year: p.announced_year,
+                announced_month: p.announced_month, fetched_at: now, updated_at: now,
+            }).map_err(|e| format!("DB: {e}"))?;
+        }
+        count += phones.len();
+        // Fall back to URL-based next page if selector found nothing
+        let resolved = next
+            .map(|h| if h.starts_with("http") { h } else { format!("{}/{h}", scraper::BASE) })
+            .or_else(|| url_next_page(&url));
+        next_url = resolved;
+        if next_url.is_some() {
+            handle.log(format!("{}: {count} phones so far, fetching next page…", brand.name));
+            if sleep_interruptible(handle, delay_ms) { return Ok(count); }
+        }
+        if count >= 2000 { break; } // ponytail: guard against broken pagination loops
     }
-    handle.log(format!("{}: cached {} phones", brand.name, phones.len()));
-    Ok(phones.len())
+
+    handle.log(format!("{}: cached {} phones", brand.name, count));
+    Ok(count)
 }
 
 // ── Phone detail fetching ─────────────────────────────────────────────────────
@@ -137,6 +186,9 @@ fn ensure_phone_detail(
 
     let html = fetch_with_retry(url, handle, pause_on_rl)?;
     let detail = scraper::parse_phone_detail(&html);
+    if detail.specs.is_empty() {
+        return Err(format!("empty specs for {phone_name} — possible Cloudflare block or page change"));
+    }
     db.upsert_phone_detail(phone_id, &detail.specs)
         .map_err(|e| format!("DB: {e}"))?;
     handle.log(format!("  detail: {phone_name} — {} spec categories", detail.specs.len()));
@@ -147,27 +199,52 @@ fn ensure_phone_detail(
 
 fn build_import_data(db: &PluginDb, brand: &Brand, fetch_details: bool, smap: &spec_map::SpecMap) -> ImportData {
     let phones = db.get_phones_for_brand(&brand.id).unwrap_or_default();
+    let brand_prefix = brand.name.to_lowercase();
     let events: Vec<EventImport> = phones.iter().map(|p| {
-        let time = p.announced_year.and_then(|y| {
+        let event_name = if p.name.to_lowercase().starts_with(&brand_prefix) {
+            p.name.clone()
+        } else {
+            format!("{} {}", brand.name, p.name)
+        };
+        let time = {
+            let y = p.announced_year.unwrap_or_else(|| Utc::now().year());
             let m = p.announced_month.unwrap_or(1);
             chrono::NaiveDate::from_ymd_opt(y, m, 1)
                 .and_then(|d| d.and_hms_opt(0, 0, 0))
-                .map(|dt| dt.and_utc())
-        });
+                .map(|dt| Some(dt.and_utc()))
+                .unwrap_or_else(|| Some(Utc::now()))
+        };
 
         let mut tags = vec![format!("gsmarena::{}", brand.slug)];
         let mut description = String::new();
+        let mut time = time;
 
-        if fetch_details {
-            if let Some(detail) = db.get_phone_detail(&p.id) {
-                let specs: HashMap<String, HashMap<String, String>> =
-                    serde_json::from_str(&detail.specs_json).unwrap_or_default();
-                tags.extend(spec_map::apply_rules(&smap.rules, &specs));
-                description = spec_map::specs_to_description(&specs, p.url.as_deref().unwrap_or(""));
+        let detail_specs: Option<HashMap<String, HashMap<String, String>>> =
+            db.get_phone_detail(&p.id)
+              .and_then(|d| serde_json::from_str(&d.specs_json).ok());
+
+        if let Some(specs) = &detail_specs {
+            if p.announced_year.is_none() {
+                let text = specs.get("Launch")
+                    .and_then(|l| l.get("Announced").or_else(|| l.get("Status")))
+                    .map(|s| s.as_str())
+                    .unwrap_or("");
+                let (y, m) = scraper::parse_announced_date(text);
+                if let Some(y) = y {
+                    let m = m.unwrap_or(1);
+                    time = chrono::NaiveDate::from_ymd_opt(y, m, 1)
+                        .and_then(|d| d.and_hms_opt(0, 0, 0))
+                        .map(|dt| Some(dt.and_utc()))
+                        .unwrap_or(time);
+                }
+            }
+            if fetch_details {
+                tags.extend(spec_map::apply_rules(&smap.rules, specs));
+                description = spec_map::specs_to_description(specs, p.url.as_deref().unwrap_or(""));
             }
         }
 
-        EventImport { name: p.name.clone(), time, tags, description }
+        EventImport { name: event_name, time, tags, description }
     }).collect();
 
     ImportData {
@@ -192,6 +269,11 @@ pub fn run_brand_import(
     };
 
     let pause_on_rl = db.get_setting("pause_on_ratelimit").as_deref() != Some("false");
+
+    if let Ok(n) = db.clear_empty_phone_details() {
+        if n > 0 { handle.log(format!("Cleared {n} empty detail record(s) for re-download")); }
+    }
+
     let brands = match ensure_brands(&db, &handle, pause_on_rl) {
         Ok(b) => b, Err(e) => { handle.error(e); return; }
     };
@@ -210,7 +292,7 @@ pub fn run_brand_import(
 
     let fetch_details = db.get_setting("fetch_details").as_deref() != Some("false");
     let delay_ms = download_delay_ms(&db);
-    let smap = spec_map::SpecMap::load(&project_path);
+    let smap = spec_map::SpecMap::load(&project_path, "gsmarena_api", include_str!("spec_map.toml"));
 
     for brand in &matches {
         if handle.poll() { return; }
@@ -274,7 +356,7 @@ pub fn run_import_from_cache(
     }
 
     let fetch_details = db.get_setting("fetch_details").as_deref() != Some("false");
-    let smap = spec_map::SpecMap::load(&project_path);
+    let smap = spec_map::SpecMap::load(&project_path, "gsmarena_api", include_str!("spec_map.toml"));
     let brand = Brand {
         id: brand_id.clone(),
         name: brand_name.clone(),

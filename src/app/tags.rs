@@ -2,31 +2,66 @@ use super::*;
 
 impl App {
     pub(super) fn tags_panel(&mut self, ctx: &egui::Context) {
+        let ctrl  = ctx.input(|i| i.modifiers.ctrl);
+        let shift = ctx.input(|i| i.modifiers.shift);
+        let no_focus = !ctx.memory(|m| m.focused().is_some());
+
+        // Compute visible tags outside the closure so keyboard handlers can reference them.
+        let query = self.tag_search.to_lowercase();
+        let mut sorted_tags = self.tags.clone();
+        sorted_tags.sort_by_key(|t| t.order);
+        let visible: Vec<&TagDoc> = sorted_tags.iter()
+            .filter(|t| query.is_empty() || t.full_name(&sorted_tags).to_lowercase().contains(&query))
+            .collect();
+        let ordered_ids: Vec<Uuid> = visible.iter().map(|t| t.id).collect();
+
         let mut do_edit: Option<Uuid> = None;
         let mut do_save: Option<Uuid> = None;
         let mut do_cancel = false;
         let mut do_move_up: Option<Uuid> = None;
         let mut do_move_down: Option<Uuid> = None;
+        let mut do_delete: Vec<Uuid> = Vec::new();
+
+        // Keyboard shortcuts (only when no text field is focused)
+        if no_focus && ctrl && ctx.input(|i| i.key_pressed(egui::Key::A)) {
+            if let Some(&first) = ordered_ids.first() {
+                self.tag_panel_sel.primary = Some(first);
+                self.tag_panel_sel.extra = ordered_ids[1..].iter().copied().collect();
+            }
+        }
+        if no_focus && self.tag_panel_sel.count() > 0
+            && ctx.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
+        {
+            do_delete = self.tag_panel_sel.all_selected().collect();
+        }
 
         CentralPanel::default().show(ctx, |ui| {
             ui.heading("Tags");
-            ui.label(egui::RichText::new("List is ordered lowest → highest priority. Last (bottom) tag wins.").weak().small());
+            ui.label(egui::RichText::new("Ordered lowest → highest priority. Bottom tag wins.").weak().small());
             ui.add(egui::TextEdit::singleline(&mut self.tag_search)
                 .hint_text("Search…").desired_width(300.0));
+
+            let sel_count = self.tag_panel_sel.count();
+            if sel_count > 0 {
+                ui.horizontal(|ui| {
+                    ui.label(format!("{sel_count} selected"));
+                    if ui.small_button("🗑 Delete").clicked() {
+                        do_delete = self.tag_panel_sel.all_selected().collect();
+                    }
+                    if ui.small_button("Clear").clicked() {
+                        self.tag_panel_sel.clear();
+                    }
+                });
+            }
             ui.separator();
 
-            let query = self.tag_search.to_lowercase();
-            let mut sorted_tags = self.tags.clone();
-            sorted_tags.sort_by_key(|t| t.order);
-
             ScrollArea::vertical().show(ui, |ui| {
-                for tag in &sorted_tags {
+                for tag in &visible {
                     let full = tag.full_name(&sorted_tags);
-                    if !query.is_empty() && !full.to_lowercase().contains(&query) { continue; }
-
                     let event_count = self.events.iter().filter(|e| e.info.tags.contains(&tag.id)).count();
                     let conn_count = self.connections.iter().filter(|c| c.info.tags.contains(&tag.id)).count();
                     let is_editing = self.tag_edit_id == Some(tag.id);
+                    let is_sel = self.tag_panel_sel.is_sel(tag.id);
 
                     ui.horizontal(|ui| {
                         let bg = tag.bg_color.map(|c| egui::Color32::from_rgb(c[0], c[1], c[2]))
@@ -36,17 +71,17 @@ impl App {
                         let mut rich = egui::RichText::new(&full);
                         if tag.bg_color.is_some() { rich = rich.background_color(bg); }
                         if tag.text_color.is_some() { rich = rich.color(tc); }
-                        if ui.selectable_label(false, rich).clicked() {
-                            self.filter.tag_query = full.clone();
-                            self.active_tab = Tab::File;
+                        if ui.selectable_label(is_sel, rich).clicked() {
+                            self.tag_panel_sel.click(tag.id, ctrl, shift, &ordered_ids);
                         }
                         ui.weak(format!("({event_count}E {conn_count}C)"));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.selectable_label(is_editing, "Style").clicked() {
                                 if is_editing { do_cancel = true; } else { do_edit = Some(tag.id); }
                             }
-                            if ui.small_button("↓").clicked() { do_move_down = Some(tag.id); }
-                            if ui.small_button("↑").clicked() { do_move_up = Some(tag.id); }
+                            if ui.small_button("🗑").clicked() { do_delete.push(tag.id); }
+                            if ui.small_button("▼").clicked() { do_move_down = Some(tag.id); }
+                            if ui.small_button("▲").clicked() { do_move_up = Some(tag.id); }
                         });
                     });
 
@@ -112,5 +147,14 @@ impl App {
         }
         if let Some(id) = do_move_up   { self.reorder_tag(id, -1); }
         if let Some(id) = do_move_down { self.reorder_tag(id,  1); }
+        if !do_delete.is_empty() {
+            let ids: HashSet<Uuid> = do_delete.into_iter().collect();
+            let docs = TagDoc::all(&self.db).query().unwrap_or_default();
+            for doc in docs {
+                if ids.contains(&doc.contents.id) { doc.delete(&self.db).ok(); }
+            }
+            self.tag_panel_sel.clear();
+            self.reload();
+        }
     }
 }
