@@ -2,7 +2,6 @@ use crate::plugin::*;
 use std::collections::HashMap;
 
 pub mod db;
-pub mod proxy;
 pub mod scraper;
 pub use crate::plugins::spec_map;
 pub mod worker;

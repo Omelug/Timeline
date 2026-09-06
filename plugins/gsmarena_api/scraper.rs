@@ -20,7 +20,7 @@ pub(crate) fn get_raw(url: &str, proxy: Option<&str>) -> Result<String, String> 
             for candidate in &candidates {
                 match get_raw_with_proxy(url, Some(candidate)) {
                     Ok(html) => {
-                        let arc = super::proxy::pool();
+                        let arc = crate::proxy::pool();
                         arc.lock().unwrap().resolve_auto(p, candidate);
                         return Ok(html);
                     }
