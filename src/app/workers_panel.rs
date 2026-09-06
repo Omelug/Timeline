@@ -29,13 +29,13 @@ impl App {
                         ui.horizontal(|ui| {
                             // Status badge
                             let (color, label) = match &info.status {
-                                WorkerStatus::Running   => (egui::Color32::from_rgb(80, 200, 80), "▶ Running"),
-                                WorkerStatus::Paused    => (egui::Color32::YELLOW, "⏸ Paused"),
-                                WorkerStatus::Done      => (egui::Color32::GRAY, "✓ Done"),
-                                WorkerStatus::Cancelled => (egui::Color32::DARK_GRAY, "✖ Cancelled"),
-                                WorkerStatus::Error(_)  => (egui::Color32::from_rgb(220, 80, 80), "✖ Error"),
+                                WorkerStatus::Running        => (egui::Color32::from_rgb(80, 200, 80), "▶ Running".to_string()),
+                                WorkerStatus::Paused(reason) => (egui::Color32::YELLOW, format!("⏸ Paused: {reason}")),
+                                WorkerStatus::Done           => (egui::Color32::GRAY, "✓ Done".to_string()),
+                                WorkerStatus::Cancelled      => (egui::Color32::DARK_GRAY, "✖ Cancelled".to_string()),
+                                WorkerStatus::Error(_)       => (egui::Color32::from_rgb(220, 80, 80), "✖ Error".to_string()),
                             };
-                            ui.label(egui::RichText::new(label).color(color).small().strong());
+                            ui.label(egui::RichText::new(&label).color(color).small().strong());
 
                             ui.separator();
                             ui.label(egui::RichText::new(&info.name).monospace().small());
@@ -52,7 +52,7 @@ impl App {
                                             self.workers.send_cmd(id, WorkerCmd::Pause);
                                         }
                                     }
-                                    WorkerStatus::Paused => {
+                                    WorkerStatus::Paused(_) => {
                                         if ui.small_button("✖ Cancel").clicked() {
                                             self.workers.send_cmd(id, WorkerCmd::Cancel);
                                         }
@@ -81,12 +81,15 @@ impl App {
                             )
                             .id_salt(info.id)
                             .show(ui, |ui| {
-                                let mut text = info.log.join("\n");
-                                egui::TextEdit::multiline(&mut text)
-                                    .desired_width(f32::INFINITY)
-                                    .desired_rows(8)
-                                    .font(egui::TextStyle::Monospace)
-                                    .show(ui);
+                                egui::ScrollArea::vertical()
+                                    .max_height(160.0)
+                                    .stick_to_bottom(true)
+                                    .id_salt(("log", info.id))
+                                    .show(ui, |ui| {
+                                        for entry in &info.log {
+                                            ui.label(egui::RichText::new(entry).monospace().small());
+                                        }
+                                    });
                             });
                         }
                     });

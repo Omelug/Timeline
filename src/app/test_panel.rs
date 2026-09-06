@@ -1,6 +1,13 @@
 use super::*;
 use super::scenarios::ALL as SCENARIOS;
 
+fn visible_indices() -> Vec<usize> {
+    std::env::var("TIMELINE_TEST_SCENARIOS")
+        .ok()
+        .map(|v| v.split(',').filter_map(|s| s.trim().parse::<usize>().ok()).collect())
+        .unwrap_or_else(|| (0..SCENARIOS.len()).collect())
+}
+
 impl App {
     pub(super) fn test_panel(&mut self, ctx: &egui::Context) {
         let mut do_close = false;
@@ -16,7 +23,8 @@ impl App {
                 // ── Header with close ────────────────────────────────────────
                 ui.horizontal(|ui| {
                     ui.strong("Scenario:");
-                    for (i, scenario) in SCENARIOS.iter().enumerate() {
+                    for i in visible_indices() {
+                        let scenario = &SCENARIOS[i];
                         let sel = self.test_runner.as_ref().map(|r| r.scenario_idx) == Some(i);
                         if ui.selectable_label(sel, scenario.name).clicked() {
                             do_open_scenario = Some(i);

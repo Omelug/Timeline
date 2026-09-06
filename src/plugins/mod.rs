@@ -1,3 +1,7 @@
+pub mod plugin;
+pub mod proxy;
+pub mod workers;
+
 #[path = "../../plugins/spec_map.rs"]
 pub mod spec_map;
 #[path = "../../plugins/txt_source/mod.rs"]
@@ -11,8 +15,8 @@ use crate::plugin::SourcePlugin;
 
 pub fn all() -> Vec<Box<dyn SourcePlugin>> {
     vec![
+        Box::new(gsmarena_api::GsmarenaPlugin),
         Box::new(txt_source::TxtPlugin),
         Box::new(yt_comments::YtCommentsPlugin),
-        Box::new(gsmarena_api::GsmarenaPlugin),
     ]
 }

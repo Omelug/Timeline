@@ -68,6 +68,7 @@ mod tests {
 
     fn ev_with_tags(tags: HashSet<Uuid>) -> EventDoc {
         EventDoc {
+            bonsai_key: 0,
             info: InfoPart { id: Uuid::new_v4(), name: String::new(), tags, description: String::new() },
             time: None,
             before: HashSet::new(),

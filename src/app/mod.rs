@@ -25,6 +25,7 @@ mod right_panel;
 pub mod scenarios;
 mod settings;
 mod sources_panel;
+mod plugins_panel;
 mod tags;
 mod test_panel;
 mod top_bar;
@@ -46,6 +47,7 @@ pub(super) enum Tab {
     Tags,
     Connections,
     Sources,
+    Plugins,
     Workers,
 }
 
@@ -271,6 +273,12 @@ pub struct App {
     pub(super) app_settings: AppSettings,
 
     pub(super) scroll_to_event: Option<Uuid>,
+
+    // Canvas cache — rebuilt only when data or filter changes
+    pub(super) data_version: u64,
+    pub(super) timeline_cache_ids: Vec<Uuid>,
+    pub(super) timeline_cache_version: u64,
+    pub(super) timeline_cache_filter: FilterState,
 }
 
 // Free function so canvas.rs can call with explicit field refs (avoids &mut self conflict
@@ -301,6 +309,7 @@ impl App {
         let db = db::open_at(&path).expect("failed to open database");
         let local_source_id = Self::ensure_local_source(&db);
         Self::ensure_default_conn_type(&db);
+        crate::proxy::load(&path);
         let keybinds = Self::load_keybinds(&path);
         let plugin_settings = Self::load_plugin_settings(&path);
         let app_settings = Self::load_app_settings(&path);
@@ -378,6 +387,10 @@ impl App {
             import_queue,
             app_settings,
             scroll_to_event: None,
+            data_version: 0,
+            timeline_cache_ids: Vec::new(),
+            timeline_cache_version: u64::MAX, // force first build
+            timeline_cache_filter: FilterState::show_all(),
         };
         app.reload();
 
@@ -390,7 +403,16 @@ impl App {
     }
 
     pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
-        Self::open(default_project_path())
+        let mut app = Self::open(default_project_path());
+        if std::env::var("TIMELINE_TEST_PANEL").is_ok() {
+            app.show_test_panel = true;
+            let first = std::env::var("TIMELINE_TEST_SCENARIOS")
+                .ok()
+                .and_then(|v| v.split(',').next()?.trim().parse().ok())
+                .unwrap_or(0);
+            app.open_test_scenario(first);
+        }
+        app
     }
 
     pub(super) fn open_project(&mut self, path: PathBuf) {
@@ -403,6 +425,7 @@ impl App {
                 Self::ensure_default_conn_type(&self.db);
                 self.plugin_settings = Self::load_plugin_settings(&self.project_path);
                 self.app_settings = Self::load_app_settings(&self.project_path);
+                crate::proxy::load(&self.project_path);
                 self.selected = None;
                 self.extra_selected.clear();
                 self.add_event = None;
@@ -451,7 +474,8 @@ impl App {
                     .collect()
             };
         }
-        self.events = load!(EventDoc);
+        self.events = EventDoc::all(&self.db).query().unwrap_or_default()
+            .into_iter().map(|d| { let mut e = d.contents; e.bonsai_key = d.header.id; e }).collect();
         self.connections = load!(ConnectionDoc);
         self.tags = load!(TagDoc);
         self.sources = load!(SourceDoc);
@@ -460,6 +484,7 @@ impl App {
         let (ordered, conflicts) = sort_events(&self.events);
         self.ordered_ids = ordered;
         self.conflict_ids = conflicts;
+        self.data_version = self.data_version.wrapping_add(1);
     }
 
     // ── Mutation actions (logic, no egui dependency) ──────────────────────────
@@ -679,13 +704,11 @@ impl App {
     pub(super) fn find_or_create_tag(&mut self, query: &str) -> Uuid {
         let parts: Vec<&str> = query.split("::").map(str::trim).filter(|s| !s.is_empty()).collect();
         if parts.is_empty() { return Uuid::nil(); }
-        let mut local_tags = self.tags.clone();
-        let mut next_order = local_tags.iter().map(|t| t.order).max().unwrap_or(0) + 1;
+        let mut next_order = self.tags.iter().map(|t| t.order).max().unwrap_or(0) + 1;
         let mut prefix: Vec<Uuid> = vec![];
         let mut final_id = Uuid::nil();
-        let mut created = false;
         for part in &parts {
-            if let Some(t) = local_tags.iter().find(|t| t.name.as_str() == *part && t.prefix == prefix) {
+            if let Some(t) = self.tags.iter().find(|t| t.name.as_str() == *part && t.prefix == prefix) {
                 final_id = t.id;
             } else {
                 let tag = TagDoc {
@@ -694,13 +717,11 @@ impl App {
                 };
                 next_order += 1;
                 final_id = tag.id;
-                local_tags.push(tag.clone());
+                self.tags.push(tag.clone()); // update in-place; caller does reload()
                 tag.push_into(&self.db).ok();
-                created = true;
             }
             prefix.push(final_id);
         }
-        if created { self.reload(); }
         final_id
     }
 
@@ -734,13 +755,11 @@ impl App {
                 break;
             }
         }
-        self.reload();
 
-        let mut existing_by_name: HashMap<String, _> = EventDoc::all(&self.db)
-            .query().unwrap_or_default()
-            .into_iter()
-            .filter(|d| d.contents.sources.contains(&source_doc.id))
-            .map(|d| (d.contents.info.name.clone(), d))
+        // Use in-memory events for existence check (O(1) per event, no full DB scan).
+        let existing_keys: HashMap<String, (Uuid, u64)> = self.events.iter()
+            .filter(|e| e.sources.contains(&source_doc.id))
+            .map(|e| (e.info.name.clone(), (e.info.id, e.bonsai_key)))
             .collect();
 
         let mut name_to_uuid: HashMap<String, Uuid> = HashMap::new();
@@ -751,12 +770,14 @@ impl App {
                 let tid = self.find_or_create_tag(tag_path);
                 if tid != Uuid::nil() { tags_set.insert(tid); }
             }
-            if let Some(mut doc) = existing_by_name.remove(&ev_import.name) {
-                doc.contents.time = ev_import.time;
-                doc.contents.info.description = ev_import.description;
-                doc.contents.info.tags = tags_set;
-                name_to_uuid.insert(ev_import.name, doc.contents.info.id);
-                doc.update(&self.db).ok();
+            if let Some(&(uid, bk)) = existing_keys.get(&ev_import.name) {
+                name_to_uuid.insert(ev_import.name, uid);
+                if let Ok(Some(mut doc)) = EventDoc::get(&bk, &self.db) {
+                    doc.contents.time = ev_import.time;
+                    doc.contents.info.description = ev_import.description;
+                    doc.contents.info.tags = tags_set;
+                    doc.update(&self.db).ok();
+                }
             } else {
                 let mut ev = EventDoc::new(ev_import.name.clone(), source_doc.id);
                 ev.time = ev_import.time;
@@ -784,7 +805,6 @@ impl App {
             }
         }
 
-        self.reload();
         (events_added, connections_added)
     }
 
@@ -839,7 +859,6 @@ impl App {
                 doc.update(&self.db).ok();
             }
         }
-        self.reload();
 
         // Pass 2: connections — can reference events from any source via name_to_uuid
         let mut connections_added = 0;
@@ -1019,13 +1038,16 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Poll worker status updates and drain import queue every frame
         self.workers.poll();
+        crate::proxy::save_if_dirty(&self.project_path);
         let pending: Vec<_> = {
             let mut q = self.import_queue.lock().unwrap();
             q.drain(..).collect()
         };
+        let had_imports = !pending.is_empty();
         for (plugin_id, data) in pending {
             self.import_from_plugin(data, Some(&plugin_id));
         }
+        if had_imports { self.reload(); }
         // Request repaint while any worker is active
         if !self.workers.active_infos().is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
@@ -1083,6 +1105,7 @@ impl eframe::App for App {
             Tab::Tags => self.tags_panel(ctx),
             Tab::Connections => self.connections_panel(ctx),
             Tab::Sources => self.sources_panel(ctx),
+            Tab::Plugins => self.plugins_panel(ctx),
             Tab::Workers => self.workers_panel(ctx),
         }
     }

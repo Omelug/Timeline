@@ -7,7 +7,7 @@ use serde::{Serialize, Deserialize};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum WorkerStatus {
     Running,
-    Paused,
+    Paused(String),  // pause reason shown in workers panel
     Done,
     Error(String),
     Cancelled,
@@ -15,7 +15,7 @@ pub enum WorkerStatus {
 
 impl WorkerStatus {
     pub fn is_active(&self) -> bool {
-        matches!(self, Self::Running | Self::Paused)
+        matches!(self, Self::Running | Self::Paused(_))
     }
 }
 
@@ -29,14 +29,40 @@ struct WorkerUpdate {
 
 pub struct WorkerHandle {
     cmd_rx: mpsc::Receiver<WorkerCmd>,
-    update_tx: mpsc::SyncSender<WorkerUpdate>,
+    update_tx: mpsc::Sender<WorkerUpdate>,
 }
 
 impl WorkerHandle {
     /// Pause this worker immediately (e.g. on rate limit). Returns true if cancelled.
     pub fn self_pause(&self, msg: impl Into<String>) -> bool {
-        self.send(WorkerUpdate { status: None, message: Some(msg.into()), log_entry: None });
-        self.block_until_resume()
+        let msg = msg.into();
+        self.send(WorkerUpdate { status: None, message: Some(msg.clone()), log_entry: None });
+        self.block_until_resume(msg)
+    }
+
+    /// Like self_pause but also wakes when `should_wake()` returns true (polled every 500ms).
+    /// Returns true if cancelled.
+    pub fn self_pause_with_wakeup(&self, msg: impl Into<String>, should_wake: impl Fn() -> bool) -> bool {
+        let msg = msg.into();
+        self.send(WorkerUpdate { status: Some(WorkerStatus::Paused(msg.clone())), message: Some(msg.clone()), log_entry: Some(format!("Paused: {msg}")) });
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            match self.cmd_rx.try_recv() {
+                Ok(WorkerCmd::Cancel) => {
+                    self.send(WorkerUpdate { status: Some(WorkerStatus::Cancelled), message: None, log_entry: Some("Cancelled".into()) });
+                    return true;
+                }
+                Ok(WorkerCmd::Resume) => {
+                    self.send(WorkerUpdate { status: Some(WorkerStatus::Running), message: None, log_entry: Some("Resumed".into()) });
+                    return false;
+                }
+                _ => {}
+            }
+            if should_wake() {
+                self.send(WorkerUpdate { status: Some(WorkerStatus::Running), message: None, log_entry: Some("Resumed (auto)".into()) });
+                return false;
+            }
+        }
     }
 
     /// Check for commands (non-blocking). Returns true if cancelled — call at each checkpoint.
@@ -46,13 +72,13 @@ impl WorkerHandle {
                 self.send(WorkerUpdate { status: Some(WorkerStatus::Cancelled), message: None, log_entry: Some("Cancelled".into()) });
                 true
             }
-            Ok(WorkerCmd::Pause) => self.block_until_resume(),
+            Ok(WorkerCmd::Pause) => self.block_until_resume("Paused by user".into()),
             _ => false,
         }
     }
 
-    fn block_until_resume(&self) -> bool {
-        self.send(WorkerUpdate { status: Some(WorkerStatus::Paused), message: None, log_entry: Some("Paused".into()) });
+    fn block_until_resume(&self, reason: String) -> bool {
+        self.send(WorkerUpdate { status: Some(WorkerStatus::Paused(reason.clone())), message: None, log_entry: Some(format!("Paused: {reason}")) });
         loop {
             match self.cmd_rx.recv() {
                 Ok(WorkerCmd::Resume) => {
@@ -89,7 +115,7 @@ impl WorkerHandle {
     }
 
     fn send(&self, u: WorkerUpdate) {
-        self.update_tx.try_send(u).ok();
+        self.update_tx.send(u).ok();
     }
 }
 
@@ -135,7 +161,7 @@ impl WorkerRegistry {
         }
 
         let (cmd_tx, cmd_rx) = mpsc::sync_channel(8);
-        let (update_tx, update_rx) = mpsc::sync_channel(256);
+        let (update_tx, update_rx) = mpsc::channel();
         let handle = WorkerHandle { cmd_rx, update_tx };
 
         let info = WorkerInfo {

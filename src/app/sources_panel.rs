@@ -1,6 +1,4 @@
 use super::*;
-use crate::plugin::ImportKind;
-use crate::plugins;
 
 impl App {
     pub(super) fn sources_panel(&mut self, ctx: &egui::Context) {
@@ -11,29 +9,7 @@ impl App {
         let mut do_delete_source: Option<Uuid> = None;
         let mut do_add_source_tag: Option<(Uuid, String)> = None;
         let mut do_remove_source_tag: Option<(Uuid, Uuid)> = None;
-        let mut do_import_file: Option<String> = None; // plugin_id
-        let mut do_import_url: Option<(String, String)> = None; // (plugin_id, query)
-        let mut do_save_settings = false;
-
-        SidePanel::left("sources_list_panel").default_width(200.0).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.strong("Sources");
-                if ui.small_button("+").clicked() {
-                    self.add_source = Some(AddSource::default());
-                    self.selected_source = None;
-                    self.request_name_focus = true;
-                }
-            });
-            ui.separator();
-            for s in &sources {
-                let sel = self.selected_source == Some(s.id);
-                if ui.selectable_label(sel, &s.name).clicked() {
-                    self.selected_source = Some(s.id);
-                    self.last_selected_source = None;
-                    self.add_source = None;
-                }
-            }
-        });
+        let mut toggle_source: Option<Uuid> = None;
 
         // Sync editor fields when selection changes
         if self.selected_source != self.last_selected_source {
@@ -49,15 +25,21 @@ impl App {
 
         CentralPanel::default().show(ctx, |ui| {
             ScrollArea::vertical().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.strong("Sources");
+                    if ui.small_button("+").clicked() {
+                        self.add_source = Some(AddSource::default());
+                        self.selected_source = None;
+                        self.request_name_focus = true;
+                    }
+                });
+
                 if let Some(state) = self.add_source.as_mut() {
-                    ui.heading("Add Source");
-                    ui.separator();
                     ui.label("Name:");
                     let name_r = ui.text_edit_singleline(&mut state.name);
                     if self.request_name_focus { name_r.request_focus(); self.request_name_focus = false; }
                     ui.label("Source ID (external identifier):");
                     ui.text_edit_singleline(&mut state.source_id);
-                    ui.separator();
                     let save_kb = self.keybinds.save.clone();
                     let mut do_cancel_add = false;
                     ui.horizontal(|ui| {
@@ -67,130 +49,88 @@ impl App {
                         if ui.button("Cancel").clicked() { do_cancel_add = true; }
                     });
                     if do_cancel_add { self.add_source = None; }
-                } else if let Some(sid) = self.selected_source {
-                    if let Some(s) = sources.iter().find(|s| s.id == sid) {
-                        ui.heading(format!("Source: {}", s.name));
-                        ui.separator();
-                        ui.label("Name:");
-                        ui.text_edit_singleline(&mut self.edit_name);
-                        ui.label("Source ID:");
-                        ui.text_edit_singleline(&mut self.edit_source_id);
-                        if let Some(t) = s.last_synced {
-                            ui.label(format!("Last synced: {}", fmt_time(&t)));
-                        }
-                        if ctx.input(|i| self.keybinds.save.matches(i)) {
-                            do_save_source = Some(sid);
-                        }
-                        ui.horizontal(|ui| {
-                            if ui.button("Save").clicked() { do_save_source = Some(sid); }
-                            if ui.button("🗑 Delete").clicked() { do_delete_source = Some(sid); }
-                        });
+                    ui.separator();
+                }
 
-                        ui.add_space(8.0);
-                        ui.collapsing("🏷 Tags", |ui| {
-                            let all_tags = self.tags.clone();
-                            for tid in s.tags.iter().copied() {
-                                ui.horizontal(|ui| {
-                                    let tname = all_tags.iter().find(|t| t.id == tid)
-                                        .map(|t| t.full_name(&all_tags)).unwrap_or_else(|| "?".into());
-                                    ui.label(&tname);
-                                    if ui.small_button("-").clicked() {
-                                        do_remove_source_tag = Some((sid, tid));
-                                    }
-                                });
+                for s in &sources {
+                    let is_open = self.selected_source == Some(s.id);
+                    let resp = egui::CollapsingHeader::new(&s.name)
+                        .id_salt(s.id)
+                        .default_open(false)
+                        .open(Some(is_open))
+                        .show(ui, |ui| {
+                            ui.label("Name:");
+                            ui.text_edit_singleline(&mut self.edit_name);
+                            ui.label("Source ID:");
+                            ui.text_edit_singleline(&mut self.edit_source_id);
+                            if let Some(t) = s.last_synced {
+                                ui.label(format!("Last synced: {}", fmt_time(&t)));
+                            }
+                            if ctx.input(|i| self.keybinds.save.matches(i)) {
+                                do_save_source = Some(s.id);
                             }
                             ui.horizontal(|ui| {
-                                let te = ui.add(egui::TextEdit::singleline(&mut self.edit_tag_input)
-                                    .hint_text("tag::path").desired_width(140.0));
-                                let confirm = ui.small_button("+").clicked()
-                                    || (te.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-                                if confirm && !self.edit_tag_input.is_empty() {
-                                    do_add_source_tag = Some((sid, std::mem::take(&mut self.edit_tag_input)));
-                                }
+                                if ui.button("Save").clicked() { do_save_source = Some(s.id); }
+                                if ui.button("🗑 Delete").clicked() { do_delete_source = Some(s.id); }
                             });
-                            if !self.edit_tag_input.is_empty() {
-                                let q = self.edit_tag_input.to_lowercase();
-                                let suggestions: Vec<_> = all_tags.iter()
-                                    .filter(|t| !s.tags.contains(&t.id) && t.full_name(&all_tags).to_lowercase().contains(&q))
-                                    .map(|t| t.full_name(&all_tags)).collect();
-                                if !suggestions.is_empty() {
-                                    ui.horizontal_wrapped(|ui| {
-                                        for fname in suggestions {
-                                            if ui.small_button(&fname).clicked() {
-                                                do_add_source_tag = Some((sid, fname));
-                                                self.edit_tag_input.clear();
-                                            }
+
+                            ui.add_space(8.0);
+                            ui.collapsing("🏷 Tags", |ui| {
+                                let all_tags = self.tags.clone();
+                                for tid in s.tags.iter().copied() {
+                                    ui.horizontal(|ui| {
+                                        let tname = all_tags.iter().find(|t| t.id == tid)
+                                            .map(|t| t.full_name(&all_tags)).unwrap_or_else(|| "?".into());
+                                        ui.label(&tname);
+                                        if ui.small_button("-").clicked() {
+                                            do_remove_source_tag = Some((s.id, tid));
                                         }
                                     });
                                 }
-                            }
-                        });
-                    }
-                } else {
-                    ui.weak("Select a source or use + to add.");
-                }
-
-                ui.add_space(12.0);
-                ui.separator();
-                ui.strong("Plugins");
-                ui.add_space(4.0);
-
-                for plugin in plugins::all() {
-                    let pid = plugin.plugin_id().to_string();
-                    let pname = plugin.name().to_string();
-                    let desc = plugin.description().to_string();
-                    let readme = plugin.readme().to_string();
-
-                    ui.push_id(&pid, |ui| { ui.group(|ui| {
-                        ui.columns(2, |cols| {
-                            let ui = &mut cols[0];
-                            ui.strong(&pname);
-                            if !desc.is_empty() { ui.weak(&desc); }
-                            ui.add_space(4.0);
-
-                            match plugin.import_kind() {
-                                ImportKind::File => {
-                                    let exts: Vec<String> = plugin.file_extensions().iter().map(|s| s.to_string()).collect();
-                                    ui.label(egui::RichText::new(format!("Extensions: {}", exts.join(", "))).small().weak());
-                                    ui.add_space(4.0);
-                                    if ui.button("Import…").clicked() {
-                                        do_import_file = Some(pid.clone());
+                                ui.horizontal(|ui| {
+                                    let te = ui.add(egui::TextEdit::singleline(&mut self.edit_tag_input)
+                                        .hint_text("tag::path").desired_width(140.0));
+                                    let confirm = ui.small_button("+").clicked()
+                                        || (te.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                                    if confirm && !self.edit_tag_input.is_empty() {
+                                        do_add_source_tag = Some((s.id, std::mem::take(&mut self.edit_tag_input)));
+                                    }
+                                });
+                                if !self.edit_tag_input.is_empty() {
+                                    let q = self.edit_tag_input.to_lowercase();
+                                    let suggestions: Vec<_> = all_tags.iter()
+                                        .filter(|t| !s.tags.contains(&t.id) && t.full_name(&all_tags).to_lowercase().contains(&q))
+                                        .map(|t| t.full_name(&all_tags)).collect();
+                                    if !suggestions.is_empty() {
+                                        ui.horizontal_wrapped(|ui| {
+                                            for fname in suggestions {
+                                                if ui.small_button(&fname).clicked() {
+                                                    do_add_source_tag = Some((s.id, fname));
+                                                    self.edit_tag_input.clear();
+                                                }
+                                            }
+                                        });
                                     }
                                 }
-                                ImportKind::Url => {
-                                    let pctx = crate::plugin::PluginCtx {
-                                        workers: &self.workers,
-                                        project_path: &self.project_path,
-                                        import_queue: &self.import_queue,
-                                    };
-                                    let (query, save) = plugin.render_url_ui(ui, &mut self.plugin_settings, &pctx);
-                                    if let Some(q) = query { do_import_url = Some((pid.clone(), q)); }
-                                    if save { do_save_settings = true; }
-                                }
-                            }
-
-                            if !readme.is_empty() {
-                                let ui = &mut cols[1];
-                                ScrollArea::vertical()
-                                    .max_height(300.0)
-                                    .id_salt(format!("readme_{pname}"))
-                                    .show(ui, |ui| {
-                                        egui_commonmark::CommonMarkViewer::new()
-                                            .show(ui, &mut self.md_cache, &readme);
-                                    });
-                            }
+                            });
                         });
-                    }); });
-                    ui.add_space(4.0);
+                    if resp.header_response.clicked() {
+                        toggle_source = Some(s.id);
+                    }
                 }
 
-                if !self.import_msg.is_empty() {
-                    ui.label(egui::RichText::new(&self.import_msg).weak());
-                }
             });
         });
 
         // ── Deferred actions ──────────────────────────────────────────────────
+        if let Some(id) = toggle_source {
+            if self.selected_source == Some(id) {
+                self.selected_source = None;
+            } else {
+                self.selected_source = Some(id);
+                self.last_selected_source = None;
+            }
+        }
         if do_create_source {
             let state = self.add_source.take().unwrap();
             let s = SourceDoc {
@@ -254,37 +194,5 @@ impl App {
             }
             self.reload();
         }
-        if let Some(pid) = do_import_file {
-            let found = plugins::all().into_iter().find(|p| p.plugin_id() == pid.as_str());
-            if let Some(plugin) = found {
-                let exts: Vec<String> = plugin.file_extensions().iter().map(|s| s.to_string()).collect();
-                let mut d = rfd::FileDialog::new();
-                for ext in &exts { d = d.add_filter(ext, &[ext.as_str()]); }
-                if let Some(path) = d.pick_file() {
-                    match plugin.import(&path) {
-                        Ok(data) => {
-                            let (ev, co) = self.import_from_plugin(data, Some(&pid));
-                            self.import_msg = format!("Imported: {ev} events, {co} connections");
-                        }
-                        Err(e) => self.import_msg = format!("Import error: {e}"),
-                    }
-                }
-            }
-        }
-        if let Some((pid, query)) = do_import_url {
-            let found = plugins::all().into_iter().find(|p| p.plugin_id() == pid.as_str());
-            if let Some(plugin) = found {
-                let settings = self.plugin_settings.clone();
-                // ponytail: blocks UI during fetch (~1–5s); add threading if it becomes a problem
-                match plugin.import_url(&query, &settings) {
-                    Ok(all_data) => {
-                        let (ev, co) = self.import_from_plugin_multi(all_data, &pid);
-                        self.import_msg = format!("Imported: {ev} events, {co} connections");
-                    }
-                    Err(e) => self.import_msg = format!("Import error: {e}"),
-                }
-            }
-        }
-        if do_save_settings { self.save_plugin_settings(); }
     }
 }

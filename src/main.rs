@@ -3,10 +3,13 @@ mod db;
 mod filter;
 pub mod keybinds;
 mod model;
-mod plugin;
 mod plugins;
 mod sort;
-mod workers;
+
+// Re-exported from src/plugins/ — keeps all existing crate::plugin / crate::proxy / crate::workers paths working.
+pub use plugins::plugin;
+pub use plugins::proxy;
+pub use plugins::workers;
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {

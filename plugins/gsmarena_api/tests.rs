@@ -80,8 +80,7 @@ fn test_specs_to_tags() {
 
 #[test]
 fn test_db_brands() {
-    let dir = tempdir();
-    let db = PluginDb::open(&dir).unwrap();
+    let db = PluginDb::open_in_memory().unwrap();
     assert_eq!(db.brand_count(), 0);
 
     let brand = make_brand("samsung-phones-9", "Samsung", "samsung");
@@ -96,8 +95,7 @@ fn test_db_brands() {
 
 #[test]
 fn test_db_phones() {
-    let dir = tempdir();
-    let db = PluginDb::open(&dir).unwrap();
+    let db = PluginDb::open_in_memory().unwrap();
     assert_eq!(db.phone_count_for_brand("samsung-phones-9"), 0);
 
     let phone = make_phone("samsung_galaxy_s24-12345", "samsung-phones-9", "Samsung Galaxy S24");
@@ -112,8 +110,7 @@ fn test_db_phones() {
 
 #[test]
 fn test_db_phone_details() {
-    let dir = tempdir();
-    let db = PluginDb::open(&dir).unwrap();
+    let db = PluginDb::open_in_memory().unwrap();
     assert!(db.get_phone_detail("samsung_galaxy_s24-12345").is_none());
 
     let mut specs: HashMap<String, HashMap<String, String>> = HashMap::new();
@@ -130,8 +127,7 @@ fn test_db_phone_details() {
 
 #[test]
 fn test_db_settings() {
-    let dir = tempdir();
-    let db = PluginDb::open(&dir).unwrap();
+    let db = PluginDb::open_in_memory().unwrap();
     assert_eq!(db.get_setting("brands_ttl_days"), None);
     db.set_setting("brands_ttl_days", "7").unwrap();
     assert_eq!(db.get_setting("brands_ttl_days").as_deref(), Some("7"));
@@ -167,18 +163,12 @@ fn make_phone(id: &str, brand_id: &str, name: &str) -> super::db::Phone {
     }
 }
 
-fn tempdir() -> std::path::PathBuf {
-    let p = std::env::temp_dir().join(format!("gsmarena_test_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&p).unwrap();
-    p
-}
-
 // ── Network tests (run with: cargo test -- --ignored) ─────────────────────────
 
 #[test]
 #[ignore]
 fn test_fetch_real_brands() {
-    let html = super::scraper::get_raw(&format!("{}/makers.php3", super::scraper::BASE)).unwrap();
+    let html = super::scraper::get_raw(&format!("{}/makers.php3", super::scraper::BASE), None).unwrap();
     let brands = parse_brands(&html).unwrap();
     assert!(!brands.is_empty());
     assert!(brands.iter().any(|b| b.name.to_lowercase().contains("samsung")));
@@ -190,7 +180,7 @@ fn test_fetch_real_brands() {
 #[ignore]
 fn test_pagination_debug() {
     std::thread::sleep(std::time::Duration::from_secs(30));
-    let html = match super::scraper::get_raw("https://www.gsmarena.com/samsung-phones-9.php") {
+    let html = match super::scraper::get_raw("https://www.gsmarena.com/samsung-phones-9.php", None) {
         Ok(h) => h,
         Err(e) => { println!("Fetch failed: {e}"); return; }
     };
@@ -208,7 +198,7 @@ fn test_pagination_debug() {
 #[test]
 #[ignore]
 fn test_fetch_real_phone_detail() {
-    let html = match super::scraper::get_raw("https://www.gsmarena.com/oneplus_12-12195.php") {
+    let html = match super::scraper::get_raw("https://www.gsmarena.com/oneplus_12-12195.php", None) {
         Ok(h) => h,
         Err(e) if e == "RATELIMIT" => { println!("Rate limited — skip"); return; }
         Err(e) => panic!("{e}"),

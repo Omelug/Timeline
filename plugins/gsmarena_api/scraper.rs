@@ -6,9 +6,46 @@ use chrono::Utc;
 pub const BASE: &str = "https://www.gsmarena.com";
 const UA: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:125.0) Gecko/20100101 Firefox/125.0";
 
-/// Returns Err("RATELIMIT") on 429/503 so the worker can back off and retry.
-pub(crate) fn get_raw(url: &str) -> Result<String, String> {
-    match ureq::get(url)
+/// Returns Err("RATELIMIT") on 429/503, Err("CLOUDFLARE") on CF challenge.
+/// For `auto://ip:port` proxies, tries socks5 → socks4 → http in order and caches the winner.
+pub(crate) fn get_raw(url: &str, proxy: Option<&str>) -> Result<String, String> {
+    if let Some(p) = proxy {
+        if let Some(addr) = p.strip_prefix("auto://") {
+            let candidates = [
+                format!("socks5://{addr}"),
+                format!("socks4://{addr}"),
+                format!("http://{addr}"),
+            ];
+            let mut last_err = String::new();
+            for candidate in &candidates {
+                match get_raw_with_proxy(url, Some(candidate)) {
+                    Ok(html) => {
+                        let arc = super::proxy::pool();
+                        arc.lock().unwrap().resolve_auto(p, candidate);
+                        return Ok(html);
+                    }
+                    Err(e) if matches!(e.as_str(), "RATELIMIT" | "CLOUDFLARE") => return Err(e),
+                    Err(e) => last_err = e,
+                }
+            }
+            return Err(last_err);
+        }
+    }
+    get_raw_with_proxy(url, proxy)
+}
+
+fn get_raw_with_proxy(url: &str, proxy: Option<&str>) -> Result<String, String> {
+    let mut builder = ureq::AgentBuilder::new()
+        .timeout(std::time::Duration::from_secs(15));
+    if let Some(p) = proxy {
+        match ureq::Proxy::new(p) {
+            Ok(px) => { builder = builder.proxy(px); }
+            Err(e) => eprintln!("proxy parse error {p}: {e}"),
+        }
+    }
+    let agent = builder.build();
+    match agent
+        .get(url)
         .set("User-Agent", UA)
         .set("Accept", "text/html,application/xhtml+xml")
         .set("Accept-Language", "en-US,en;q=0.9")
@@ -21,6 +58,9 @@ pub(crate) fn get_raw(url: &str) -> Result<String, String> {
                 return Err("RATELIMIT".into());
             }
             if html.contains("Just a moment") || html.contains("_cf_chl_") || html.contains("cf-browser-verification") {
+                return Err("CLOUDFLARE".into());
+            }
+            if html.len() < 4000 && (html.contains("Bad Request") || html.contains("403 Forbidden") || html.contains("Access Denied")) {
                 return Err("CLOUDFLARE".into());
             }
             Ok(html)

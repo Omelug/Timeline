@@ -64,6 +64,9 @@ pub struct EventDoc {
     pub after: HashSet<Uuid>,
     #[serde(default)]
     pub sources: HashSet<Uuid>,
+    /// BonsaiDB primary key — set after loading, never persisted to DB.
+    #[serde(skip)]
+    pub bonsai_key: u64,
 }
 
 impl EventDoc {
@@ -74,6 +77,7 @@ impl EventDoc {
             before: HashSet::new(),
             after: HashSet::new(),
             sources: HashSet::from([source_id]),
+            bonsai_key: 0,
         }
     }
 

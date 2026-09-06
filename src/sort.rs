@@ -73,6 +73,7 @@ mod tests {
 
     fn ev(id: Uuid, before: &[Uuid], after: &[Uuid]) -> EventDoc {
         EventDoc {
+            bonsai_key: 0,
             info: InfoPart { id, name: id.to_string(), tags: HashSet::new(), description: String::new() },
             time: None,
             before: before.iter().copied().collect(),
