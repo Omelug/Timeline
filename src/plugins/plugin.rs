@@ -55,7 +55,9 @@ pub trait SourcePlugin: Send + Sync {
         state: &mut HashMap<String, String>,
         _ctx: &PluginCtx,
     ) -> (Option<String>, bool) {
-        let input = state.entry(format!("{}::_url", self.plugin_id())).or_default();
+        let key = [self.plugin_id(), "::_url"].concat();
+        if !state.contains_key(&key) { state.insert(key.clone(), String::new()); }
+        let input = state.get_mut(&key).unwrap();
         ui.label("URL:");
         ui.text_edit_singleline(input);
         let trigger = ui.button("Import").clicked();

@@ -16,11 +16,13 @@ impl SourcePlugin for YtCommentsPlugin {
         let mut save = false;
         ui.horizontal(|ui| {
             ui.label("YouTube Data API v3 key:");
-            let val = state.entry(API_KEY_SETTING.to_string()).or_default();
+            if !state.contains_key(API_KEY_SETTING) { state.insert(API_KEY_SETTING.to_string(), String::new()); }
+            let val = state.get_mut(API_KEY_SETTING).unwrap();
             let r = ui.add(egui::TextEdit::singleline(val).password(true).desired_width(200.0));
             if r.lost_focus() { save = true; }
         });
-        let url = state.entry("yt_comments::_url".to_string()).or_default();
+        if !state.contains_key("yt_comments::_url") { state.insert("yt_comments::_url".to_string(), String::new()); }
+        let url = state.get_mut("yt_comments::_url").unwrap();
         ui.label("Video URL:");
         ui.text_edit_singleline(url);
         let trigger = ui.button("Import").clicked();

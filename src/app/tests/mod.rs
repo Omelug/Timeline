@@ -1,16 +1,18 @@
-use std::path::PathBuf;
-use uuid::Uuid;
+pub mod scenarios;
+pub(super) mod test_panel;
 
-mod events;
-mod connections;
-mod ordering;
-mod tags;
-mod scenarios;
+#[cfg(test)] mod events;
+#[cfg(test)] mod connections;
+#[cfg(test)] mod ordering;
+#[cfg(test)] mod tags;
+#[cfg(test)] mod run_scenarios;
 
+#[cfg(test)]
 pub(super) fn temp_app() -> (super::App, PathBuf) {
     let dir = std::env::temp_dir().join(format!("timeline_test_{}", Uuid::new_v4()));
     let app = super::App::open(dir.clone());
     (app, dir)
 }
 
+#[cfg(test)]
 pub(super) fn cleanup(dir: PathBuf) { std::fs::remove_dir_all(dir).ok(); }

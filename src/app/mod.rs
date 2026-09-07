@@ -22,15 +22,12 @@ mod canvas;
 mod connections;
 mod navbar;
 mod right_panel;
-pub mod scenarios;
 mod settings;
 mod sources_panel;
 mod plugins_panel;
 mod tags;
-mod test_panel;
 mod top_bar;
 mod workers_panel;
-#[cfg(test)]
 mod tests;
 
 // ── Shared types ──────────────────────────────────────────────────────────────
@@ -270,6 +267,7 @@ pub struct App {
     pub(super) plugin_settings: HashMap<String, String>, // persisted per-project
     pub(super) workers: WorkerRegistry,
     pub(super) import_queue: ImportQueue,
+    pub(super) proxy_list_draft: Vec<crate::proxy::ProxyListSource>,
     pub(super) app_settings: AppSettings,
 
     pub(super) scroll_to_event: Option<Uuid>,
@@ -277,8 +275,19 @@ pub struct App {
     // Canvas cache — rebuilt only when data or filter changes
     pub(super) data_version: u64,
     pub(super) timeline_cache_ids: Vec<Uuid>,
+    pub(super) timeline_cache_event_row: HashMap<Uuid, usize>,
+    pub(super) timeline_cache_conn_ids: Vec<Uuid>,
+    pub(super) timeline_cache_src_lane_map: HashMap<Uuid, usize>,
+    pub(super) timeline_cache_src_rows: HashMap<Uuid, Vec<usize>>,
+    pub(super) timeline_cache_conn_rows: HashMap<Uuid, Vec<usize>>,
     pub(super) timeline_cache_version: u64,
     pub(super) timeline_cache_filter: FilterState,
+
+    // Navbar cache — same invalidation, avoids per-frame sort + regex on descriptions
+    pub(super) navbar_cache_version: u64,
+    pub(super) navbar_cache_filter: FilterState,
+    pub(super) navbar_cache_events: Vec<(Uuid, String, bool, bool, Option<[u8; 3]>, Option<[u8; 3]>)>,
+    pub(super) navbar_cache_conns: Vec<(Uuid, String, bool)>,
 }
 
 // Free function so canvas.rs can call with explicit field refs (avoids &mut self conflict
@@ -385,12 +394,22 @@ impl App {
             plugin_settings,
             workers,
             import_queue,
+            proxy_list_draft: crate::proxy::get_list_sources(),
             app_settings,
             scroll_to_event: None,
             data_version: 0,
             timeline_cache_ids: Vec::new(),
+            timeline_cache_event_row: HashMap::new(),
+            timeline_cache_conn_ids: Vec::new(),
+            timeline_cache_src_lane_map: HashMap::new(),
+            timeline_cache_src_rows: HashMap::new(),
+            timeline_cache_conn_rows: HashMap::new(),
             timeline_cache_version: u64::MAX, // force first build
             timeline_cache_filter: FilterState::show_all(),
+            navbar_cache_version: u64::MAX,
+            navbar_cache_filter: FilterState::show_all(),
+            navbar_cache_events: Vec::new(),
+            navbar_cache_conns: Vec::new(),
         };
         app.reload();
 
@@ -426,6 +445,7 @@ impl App {
                 self.plugin_settings = Self::load_plugin_settings(&self.project_path);
                 self.app_settings = Self::load_app_settings(&self.project_path);
                 crate::proxy::load(&self.project_path);
+                self.proxy_list_draft = crate::proxy::get_list_sources();
                 self.selected = None;
                 self.extra_selected.clear();
                 self.add_event = None;
@@ -967,7 +987,7 @@ impl App {
         let _ = std::fs::remove_dir_all(&temp_path);
         self.open_project(temp_path);
 
-        let steps = scenarios::ALL.get(idx).map(|s| s.steps.len()).unwrap_or(0);
+        let steps = tests::scenarios::ALL.get(idx).map(|s| s.steps.len()).unwrap_or(0);
         self.test_runner = Some(TestRunner {
             scenario_idx: idx,
             step_idx: 0,
@@ -1039,6 +1059,7 @@ impl eframe::App for App {
         // Poll worker status updates and drain import queue every frame
         self.workers.poll();
         crate::proxy::save_if_dirty(&self.project_path);
+        crate::proxy::check_auto_fetch(&self.project_path);
         let pending: Vec<_> = {
             let mut q = self.import_queue.lock().unwrap();
             q.drain(..).collect()
@@ -1048,9 +1069,11 @@ impl eframe::App for App {
             self.import_from_plugin(data, Some(&plugin_id));
         }
         if had_imports { self.reload(); }
-        // Request repaint while any worker is active
-        if !self.workers.active_infos().is_empty() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        // Repaint while workers are active: 200ms for running, 2s for paused
+        let active = self.workers.active_infos();
+        if !active.is_empty() {
+            let any_running = active.iter().any(|i| i.status == crate::workers::WorkerStatus::Running);
+            ctx.request_repaint_after(std::time::Duration::from_millis(if any_running { 200 } else { 2000 }));
         }
 
         let no_focus = !ctx.memory(|m| m.focused().is_some());

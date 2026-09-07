@@ -7,36 +7,70 @@ pub const BASE: &str = "https://www.gsmarena.com";
 const UA: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:125.0) Gecko/20100101 Firefox/125.0";
 
 /// Returns Err("RATELIMIT") on 429/503, Err("CLOUDFLARE") on CF challenge.
-/// For `auto://ip:port` proxies, tries socks5 → socks4 → http in order and caches the winner.
+/// For `auto://ip:port` proxies, tries socks5/socks4/http in parallel and caches the winner.
 pub(crate) fn get_raw(url: &str, proxy: Option<&str>) -> Result<String, String> {
     if let Some(p) = proxy {
+        // auto://ip:port — try socks5, socks4, http in parallel; cache winner
         if let Some(addr) = p.strip_prefix("auto://") {
-            let candidates = [
+            return try_proxy_candidates(url, p, &[
                 format!("socks5://{addr}"),
                 format!("socks4://{addr}"),
                 format!("http://{addr}"),
-            ];
-            let mut last_err = String::new();
-            for candidate in &candidates {
-                match get_raw_with_proxy(url, Some(candidate)) {
-                    Ok(html) => {
-                        let arc = crate::proxy::pool();
-                        arc.lock().unwrap().resolve_auto(p, candidate);
-                        return Ok(html);
-                    }
-                    Err(e) if matches!(e.as_str(), "RATELIMIT" | "CLOUDFLARE") => return Err(e),
-                    Err(e) => last_err = e,
-                }
+            ]);
+        }
+        // https://ip:port — handled natively by reqwest in get_raw_with_proxy
+        if p.starts_with("https://") {
+            return get_raw_with_proxy(url, Some(p));
+        }
+        // http://ip:443 — likely SOCKS mislabeled; try socks5/socks4 first
+        if let Some(addr) = p.strip_prefix("http://") {
+            if addr.ends_with(":443") {
+                return try_proxy_candidates(url, p, &[
+                    format!("socks5://{addr}"),
+                    format!("socks4://{addr}"),
+                    p.to_string(),
+                ]);
             }
-            return Err(last_err);
         }
     }
     get_raw_with_proxy(url, proxy)
 }
 
+fn try_proxy_candidates(url: &str, pool_key: &str, candidates: &[String]) -> Result<String, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    for candidate in candidates {
+        let tx = tx.clone();
+        let url = url.to_string();
+        let candidate = candidate.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send((candidate.clone(), get_raw_with_proxy(&url, Some(&candidate))));
+        });
+    }
+    drop(tx);
+    let mut last_err = String::new();
+    for (candidate, result) in rx {
+        match result {
+            Ok(html) => {
+                crate::proxy::pool().lock().unwrap().resolve_auto(pool_key, &candidate);
+                return Ok(html);
+            }
+            Err(e) if matches!(e.as_str(), "RATELIMIT" | "CLOUDFLARE") => return Err(e),
+            Err(e) => last_err = e,
+        }
+    }
+    Err(last_err)
+}
+
 fn get_raw_with_proxy(url: &str, proxy: Option<&str>) -> Result<String, String> {
+    // ureq doesn't support https:// proxy scheme; use reqwest for those
+    if let Some(p) = proxy {
+        if p.starts_with("https://") {
+            return get_raw_reqwest(url, p);
+        }
+    }
+
     let mut builder = ureq::AgentBuilder::new()
-        .timeout(std::time::Duration::from_secs(15));
+        .timeout(std::time::Duration::from_secs(8));
     if let Some(p) = proxy {
         match ureq::Proxy::new(p) {
             Ok(px) => { builder = builder.proxy(px); }
@@ -65,10 +99,37 @@ fn get_raw_with_proxy(url: &str, proxy: Option<&str>) -> Result<String, String> 
             }
             Ok(html)
         }
-        Err(ureq::Error::Status(code, _)) if code == 429 || code == 503 => Err("RATELIMIT".into()),
+        Err(ureq::Error::Status(code, _)) if code == 429 || code == 503 || code == 403 => Err("RATELIMIT".into()),
         Err(ureq::Error::Status(code, _)) => Err(format!("HTTP {code}")),
         Err(e) => Err(e.to_string()),
     }
+}
+
+fn get_raw_reqwest(url: &str, proxy_url: &str) -> Result<String, String> {
+    let proxy = reqwest::Proxy::all(proxy_url).map_err(|e| e.to_string())?;
+    let client = reqwest::blocking::Client::builder()
+        .proxy(proxy)
+        .timeout(std::time::Duration::from_secs(8))
+        .user_agent(UA)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client.get(url)
+        .header("Accept", "text/html,application/xhtml+xml")
+        .header("Accept-Language", "en-US,en;q=0.9")
+        .send()
+        .map_err(|e| e.to_string())?;
+    let code = resp.status().as_u16();
+    if code == 429 || code == 503 || code == 403 { return Err("RATELIMIT".into()); }
+    if !resp.status().is_success() { return Err(format!("HTTP {code}")); }
+    let html = resp.text().map_err(|e| e.to_string())?;
+    if html.len() < 1000 && html.contains("Too Many Requests") { return Err("RATELIMIT".into()); }
+    if html.contains("Just a moment") || html.contains("_cf_chl_") || html.contains("cf-browser-verification") {
+        return Err("CLOUDFLARE".into());
+    }
+    if html.len() < 4000 && (html.contains("Bad Request") || html.contains("403 Forbidden") || html.contains("Access Denied")) {
+        return Err("CLOUDFLARE".into());
+    }
+    Ok(html)
 }
 
 // ── Brands ────────────────────────────────────────────────────────────────────

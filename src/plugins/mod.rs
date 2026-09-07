@@ -2,7 +2,6 @@ pub mod plugin;
 pub mod proxy;
 pub mod workers;
 
-#[path = "../../plugins/spec_map.rs"]
 pub mod spec_map;
 #[path = "../../plugins/txt_source/mod.rs"]
 pub mod txt_source;

@@ -5,7 +5,7 @@ impl App {
         TopBottomPanel::top("top").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if let Some(runner) = &self.test_runner {
-                    let sname = scenarios::ALL.get(runner.scenario_idx).map(|s| s.name).unwrap_or("?");
+                    let sname = tests::scenarios::ALL.get(runner.scenario_idx).map(|s| s.name).unwrap_or("?");
                     ui.strong(format!("[TEST] {sname}"));
                 } else {
                     let proj_name = self.project_path.file_name()
@@ -24,7 +24,7 @@ impl App {
                 }
                 ui.separator();
                 for (label, tab) in [
-                    ("File", Tab::File), ("Tags", Tab::Tags),
+                    ("Timeline", Tab::File), ("Tags", Tab::Tags),
                     ("Connections", Tab::Connections), ("Sources", Tab::Sources),
                     ("Plugins", Tab::Plugins), ("Workers", Tab::Workers),
                 ] {

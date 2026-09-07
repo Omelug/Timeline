@@ -67,6 +67,15 @@ impl SourcePlugin for GsmarenaPlugin {
                     worker::run_import_from_cache(brand_id, brand_name, path, queue, h);
                 })
             }
+            Some("download_brand") => {
+                let brand_id = v["brand_id"].as_str().unwrap_or("").to_string();
+                let brand_name = v["brand_name"].as_str().unwrap_or("").to_string();
+                if brand_id.is_empty() { return false; }
+                let path = ctx.project_path.to_path_buf();
+                ctx.workers.spawn(name, "gsmarena_api", args, move |h| {
+                    worker::run_download_brand(brand_id, brand_name, path, h);
+                })
+            }
             Some("download_all") => {
                 let path = ctx.project_path.to_path_buf();
                 ctx.workers.spawn(name, "gsmarena_api", args, move |h| {
@@ -128,13 +137,23 @@ impl GsmarenaPlugin {
             ui.add_space(8.0);
             ui.collapsing(format!("Cached brands ({})", brands.len()), |ui| {
                 egui::ScrollArea::vertical().max_height(200.0).id_salt("gsmarena_brands").show(ui, |ui| {
-                    egui::Grid::new("brands_grid").num_columns(3).spacing([8.0, 2.0]).show(ui, |ui| {
+                    egui::Grid::new("brands_grid").num_columns(4).spacing([8.0, 2.0]).show(ui, |ui| {
                         for brand in &brands {
                             ui.label(&brand.name);
                             ui.label(egui::RichText::new(
                                 if brand.details > 0 { format!("{} phones, {} with details", brand.phones, brand.details) }
                                 else { format!("{} phones", brand.phones) }
                             ).small().weak());
+                            let bid = brand.id.clone();
+                            let bname = brand.name.clone();
+                            if ui.small_button("⬇ Download").clicked() {
+                                let path = ctx.project_path.to_path_buf();
+                                ctx.workers.spawn(
+                                    format!("gsmarena::download::{}", bid.to_lowercase()), "gsmarena_api",
+                                    serde_json::json!({ "kind": "download_brand", "brand_id": bid, "brand_name": bname }).to_string(),
+                                    move |h| worker::run_download_brand(bid, bname, path, h),
+                                );
+                            }
                             let bid = brand.id.clone();
                             let bname = brand.name.clone();
                             if ui.small_button("Import →").clicked() {

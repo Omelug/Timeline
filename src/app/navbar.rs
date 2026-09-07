@@ -1,50 +1,67 @@
 use super::*;
 
-type EvRow = (Uuid, String, bool, bool, Option<[u8; 3]>, Option<[u8; 3]>);
-
 impl App {
     pub(super) fn navbar(&mut self, ctx: &egui::Context) {
-        // Same sort as canvas visualization: by time, None last, then name
-        let mut sorted_events = self.events.clone();
-        sorted_events.sort_by(|a, b| match (a.time, b.time) {
-            (Some(ta), Some(tb)) => tb.cmp(&ta),
-            (Some(_), None)      => std::cmp::Ordering::Less,
-            (None, Some(_))      => std::cmp::Ordering::Greater,
-            (None, None)         => a.info.name.cmp(&b.info.name),
-        });
-        let all_events: Vec<EvRow> = sorted_events.iter()
-            .filter(|e| event_visible(e, &self.tags, &self.filter))
-            .map(|e| {
-                let tags = &self.tags;
-                let mut styled: Vec<&TagDoc> = e.info.tags.iter()
-                    .filter_map(|tid| tags.iter().find(|t| t.id == *tid))
-                    .filter(|t| t.bg_color.is_some() || t.text_color.is_some())
-                    .collect();
-                styled.sort_by_key(|t| t.order);
-                let (bg, tc) = styled.last()
-                    .map(|t| (t.bg_color, t.text_color)).unwrap_or((None, None));
-                (e.info.id, e.info.name.clone(),
-                 e.is_unplaced(), self.conflict_ids.contains(&e.info.id), bg, tc)
-            })
-            .collect();
+        // Rebuild navbar lists only when data or filter changes — avoids per-frame
+        // sort over all events and regex matching against (potentially huge) descriptions.
+        if self.data_version != self.navbar_cache_version
+            || self.filter != self.navbar_cache_filter
+        {
+            let mut indices: Vec<usize> = (0..self.events.len()).collect();
+            indices.sort_unstable_by(|&a, &b| {
+                let ea = &self.events[a];
+                let eb = &self.events[b];
+                match (ea.time, eb.time) {
+                    (Some(ta), Some(tb)) => tb.cmp(&ta),
+                    (Some(_), None)      => std::cmp::Ordering::Less,
+                    (None, Some(_))      => std::cmp::Ordering::Greater,
+                    (None, None)         => ea.info.name.cmp(&eb.info.name),
+                }
+            });
 
-        let all_conns: Vec<(Uuid, String, bool)> = {
-            let evs = &self.events;
-            let tags = &self.tags;
-            let filter = &self.filter;
-            self.connections.iter()
-                .filter(|c| {
-                    if connection_visible(c, tags, filter) { return true; }
-                    if filter.partial_conn_match && filter.show_connections {
-                        return c.events.iter()
-                            .filter(|eid| evs.iter().any(|e| &e.info.id == *eid && event_visible(e, tags, filter)))
-                            .count() >= 2;
-                    }
-                    false
+            let tag_by_id: HashMap<Uuid, &TagDoc> = self.tags.iter().map(|t| (t.id, t)).collect();
+            self.navbar_cache_events = indices.iter()
+                .map(|&i| &self.events[i])
+                .filter(|e| event_visible(e, &self.tags, &self.filter))
+                .map(|e| {
+                    let mut styled: Vec<&TagDoc> = e.info.tags.iter()
+                        .filter_map(|tid| tag_by_id.get(tid).copied())
+                        .filter(|t| t.bg_color.is_some() || t.text_color.is_some())
+                        .collect();
+                    styled.sort_by_key(|t| t.order);
+                    let (bg, tc) = styled.last()
+                        .map(|t| (t.bg_color, t.text_color)).unwrap_or((None, None));
+                    (e.info.id, e.info.name.clone(),
+                     e.is_unplaced(), self.conflict_ids.contains(&e.info.id), bg, tc)
                 })
-                .map(|c| (c.info.id, c.info.name.clone(), c.events.len() < 2))
-                .collect()
-        };
+                .collect();
+
+            let visible_ev_ids: std::collections::HashSet<Uuid> =
+                self.navbar_cache_events.iter().map(|(id, ..)| *id).collect();
+
+            self.navbar_cache_conns = {
+                let tags = &self.tags;
+                let filter = &self.filter;
+                self.connections.iter()
+                    .filter(|c| {
+                        if connection_visible(c, tags, filter) { return true; }
+                        if filter.partial_conn_match && filter.show_connections {
+                            return c.events.iter().filter(|eid| visible_ev_ids.contains(*eid)).count() >= 2;
+                        }
+                        false
+                    })
+                    .map(|c| (c.info.id, c.info.name.clone(), c.events.len() < 2))
+                    .collect()
+            };
+
+            self.navbar_cache_version = self.data_version;
+            self.navbar_cache_filter  = self.filter.clone();
+        }
+
+        // Clone into locals so the SidePanel closure can still mutably borrow self.
+        // Tuples of small primitives + Strings — cheap relative to the rebuild we just avoided.
+        let all_events = self.navbar_cache_events.clone();
+        let all_conns  = self.navbar_cache_conns.clone();
 
         let sources: Vec<(Uuid, String)> = self.sources.iter()
             .map(|s| (s.id, s.name.clone())).collect();
@@ -79,21 +96,23 @@ impl App {
             ui.strong("Sources");
             let all_shown = self.filter.source_ids.is_empty() && !self.all_sources_unchecked;
             let mut toggle: Option<(Uuid, bool)> = None;
-            for (sid, sname) in &sources {
-                let mut shown = all_shown || self.filter.source_ids.contains(sid);
-                ui.horizontal(|ui| {
-                    if ui.checkbox(&mut shown, "").changed() { toggle = Some((*sid, shown)); }
-                    let is_sel = self.selected_source == Some(*sid);
-                    if ui.selectable_label(is_sel, sname).clicked() {
-                        self.selected_source = Some(*sid);
-                        self.selected = None;
-                        self.add_event = None;
-                        self.add_conn = None;
-                        self.add_source = None;
-                        self.show_views = false;
-                    }
-                });
-            }
+            ScrollArea::vertical().max_height(150.0).id_salt("sources_scroll").show(ui, |ui| {
+                for (sid, sname) in &sources {
+                    let mut shown = all_shown || self.filter.source_ids.contains(sid);
+                    ui.horizontal(|ui| {
+                        if ui.checkbox(&mut shown, "").changed() { toggle = Some((*sid, shown)); }
+                        let is_sel = self.selected_source == Some(*sid);
+                        if ui.selectable_label(is_sel, sname).clicked() {
+                            self.selected_source = Some(*sid);
+                            self.selected = None;
+                            self.add_event = None;
+                            self.add_conn = None;
+                            self.add_source = None;
+                            self.show_views = false;
+                        }
+                    });
+                }
+            });
             if let Some((sid, shown)) = toggle {
                 if shown {
                     self.all_sources_unchecked = false;
@@ -112,7 +131,7 @@ impl App {
             }
             ui.separator();
 
-            // ── Events (max 50% of remaining panel height) ────────────────────
+            // ── Events ────────────────────────────────────────────────────────
             let half = (ui.available_height() / 2.0).max(60.0);
 
             ui.horizontal(|ui| {
@@ -127,59 +146,70 @@ impl App {
                     self.request_name_focus = true;
                 }
             });
-            ScrollArea::vertical().max_height(half - 24.0).id_salt("events_scroll").show(ui, |ui| {
-                for (idx, (id, name, is_unplaced, is_conflict, bg, tc)) in all_events.iter().enumerate() {
-                    let prefix = if *is_unplaced { "○ " } else { "● " };
-                    let mut rich = egui::RichText::new(format!("{prefix}{name}"));
-                    if *is_conflict {
-                        rich = rich.background_color(egui::Color32::from_rgb(180, 40, 40))
-                                   .color(egui::Color32::WHITE);
-                    } else {
-                        if let Some(c) = bg { rich = rich.background_color(egui::Color32::from_rgb(c[0], c[1], c[2])); }
-                        if let Some(c) = tc { rich = rich.color(egui::Color32::from_rgb(c[0], c[1], c[2])); }
-                    }
-                    let sel = self.selected == Some(Selected::Event(*id))
-                           || self.extra_selected.contains(&Selected::Event(*id));
-                    let r = ui.selectable_label(sel, rich);
-                    let activated = r.clicked() || (r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-                    if activated {
-                        if ctrl {
-                            self.toggle_multi_select(Selected::Event(*id));
-                        } else if shift {
-                            // Range select from current primary to this item
-                            let anchor = self.selected.as_ref().and_then(|s| match s {
-                                Selected::Event(aid) => all_events.iter().position(|(eid, ..)| eid == aid),
-                                _ => None,
-                            });
-                            if let Some(ap) = anchor {
-                                let range = if idx <= ap { idx..=ap } else { ap..=idx };
-                                self.extra_selected.clear();
-                                for j in range {
-                                    let s = Selected::Event(all_events[j].0);
-                                    if Some(&s) != self.selected.as_ref() {
-                                        self.extra_selected.insert(s);
-                                    }
-                                }
-                            } else {
-                                self.selected = Some(Selected::Event(*id));
-                                self.extra_selected.clear();
-                            }
+
+            let row_h = ui.text_style_height(&egui::TextStyle::Body)
+                + ui.spacing().item_spacing.y;
+            let mut do_select_ev: Option<(bool, bool, usize)> = None; // (ctrl, shift, idx)
+
+            ScrollArea::vertical()
+                .max_height(half - 24.0)
+                .id_salt("events_scroll")
+                .show_rows(ui, row_h, all_events.len(), |ui, range| {
+                    for idx in range {
+                        let (id, name, is_unplaced, is_conflict, bg, tc) = &all_events[idx];
+                        let prefix = if *is_unplaced { "○ " } else { "● " };
+                        let mut rich = egui::RichText::new(format!("{prefix}{name}"));
+                        if *is_conflict {
+                            rich = rich.background_color(egui::Color32::from_rgb(180, 40, 40))
+                                       .color(egui::Color32::WHITE);
                         } else {
-                            self.selected = Some(Selected::Event(*id));
-                            self.extra_selected.clear();
-                            self.add_event = None;
-                            self.add_conn = None;
-                            self.add_source = None;
-                            self.selected_source = None;
-                            self.show_views = false;
+                            if let Some(c) = bg { rich = rich.background_color(egui::Color32::from_rgb(c[0], c[1], c[2])); }
+                            if let Some(c) = tc { rich = rich.color(egui::Color32::from_rgb(c[0], c[1], c[2])); }
                         }
+                        let sel = self.selected == Some(Selected::Event(*id))
+                               || self.extra_selected.contains(&Selected::Event(*id));
+                        let r = ui.selectable_label(sel, rich);
+                        let activated = r.clicked() || (r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                        if activated { do_select_ev = Some((ctrl, shift, idx)); }
                     }
+                });
+
+            if let Some((is_ctrl, is_shift, idx)) = do_select_ev {
+                let id = all_events[idx].0;
+                if is_ctrl {
+                    self.toggle_multi_select(Selected::Event(id));
+                } else if is_shift {
+                    let anchor = self.selected.as_ref().and_then(|s| match s {
+                        Selected::Event(aid) => all_events.iter().position(|(eid, ..)| eid == aid),
+                        _ => None,
+                    });
+                    if let Some(ap) = anchor {
+                        let range = if idx <= ap { idx..=ap } else { ap..=idx };
+                        self.extra_selected.clear();
+                        for j in range {
+                            let s = Selected::Event(all_events[j].0);
+                            if Some(&s) != self.selected.as_ref() {
+                                self.extra_selected.insert(s);
+                            }
+                        }
+                    } else {
+                        self.selected = Some(Selected::Event(id));
+                        self.extra_selected.clear();
+                    }
+                } else {
+                    self.selected = Some(Selected::Event(id));
+                    self.extra_selected.clear();
+                    self.add_event = None;
+                    self.add_conn = None;
+                    self.add_source = None;
+                    self.selected_source = None;
+                    self.show_views = false;
                 }
-            });
+            }
 
             ui.add_space(4.0);
 
-            // ── Connections (max 50% of panel) ────────────────────────────────
+            // ── Connections ───────────────────────────────────────────────────
             let half2 = (ui.available_height() / 2.0).max(60.0);
 
             ui.horizontal(|ui| {
@@ -194,46 +224,56 @@ impl App {
                     self.request_name_focus = true;
                 }
             });
-            ScrollArea::vertical().max_height(half2 - 24.0).id_salt("conns_scroll").show(ui, |ui| {
-                for (idx, (id, name, is_sparse)) in all_conns.iter().enumerate() {
-                    let prefix = if *is_sparse { "⋯ " } else { "↔ " };
-                    let sel = self.selected == Some(Selected::Connection(*id))
-                           || self.extra_selected.contains(&Selected::Connection(*id));
-                    let r = ui.selectable_label(sel, format!("{prefix}{name}"));
-                    let activated = r.clicked() || (r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-                    if activated {
-                        if ctrl {
-                            self.toggle_multi_select(Selected::Connection(*id));
-                        } else if shift {
-                            let anchor = self.selected.as_ref().and_then(|s| match s {
-                                Selected::Connection(aid) => all_conns.iter().position(|(cid, ..)| cid == aid),
-                                _ => None,
-                            });
-                            if let Some(ap) = anchor {
-                                let range = if idx <= ap { idx..=ap } else { ap..=idx };
-                                self.extra_selected.clear();
-                                for j in range {
-                                    let s = Selected::Connection(all_conns[j].0);
-                                    if Some(&s) != self.selected.as_ref() {
-                                        self.extra_selected.insert(s);
-                                    }
-                                }
-                            } else {
-                                self.selected = Some(Selected::Connection(*id));
-                                self.extra_selected.clear();
-                            }
-                        } else {
-                            self.selected = Some(Selected::Connection(*id));
-                            self.extra_selected.clear();
-                            self.add_event = None;
-                            self.add_conn = None;
-                            self.add_source = None;
-                            self.selected_source = None;
-                            self.show_views = false;
-                        }
+
+            let mut do_select_conn: Option<(bool, bool, usize)> = None;
+
+            ScrollArea::vertical()
+                .max_height(half2 - 24.0)
+                .id_salt("conns_scroll")
+                .show_rows(ui, row_h, all_conns.len(), |ui, range| {
+                    for idx in range {
+                        let (id, name, is_sparse) = &all_conns[idx];
+                        let prefix = if *is_sparse { "⋯ " } else { "↔ " };
+                        let sel = self.selected == Some(Selected::Connection(*id))
+                               || self.extra_selected.contains(&Selected::Connection(*id));
+                        let r = ui.selectable_label(sel, format!("{prefix}{name}"));
+                        let activated = r.clicked() || (r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                        if activated { do_select_conn = Some((ctrl, shift, idx)); }
                     }
+                });
+
+            if let Some((is_ctrl, is_shift, idx)) = do_select_conn {
+                let id = all_conns[idx].0;
+                if is_ctrl {
+                    self.toggle_multi_select(Selected::Connection(id));
+                } else if is_shift {
+                    let anchor = self.selected.as_ref().and_then(|s| match s {
+                        Selected::Connection(aid) => all_conns.iter().position(|(cid, ..)| cid == aid),
+                        _ => None,
+                    });
+                    if let Some(ap) = anchor {
+                        let range = if idx <= ap { idx..=ap } else { ap..=idx };
+                        self.extra_selected.clear();
+                        for j in range {
+                            let s = Selected::Connection(all_conns[j].0);
+                            if Some(&s) != self.selected.as_ref() {
+                                self.extra_selected.insert(s);
+                            }
+                        }
+                    } else {
+                        self.selected = Some(Selected::Connection(id));
+                        self.extra_selected.clear();
+                    }
+                } else {
+                    self.selected = Some(Selected::Connection(id));
+                    self.extra_selected.clear();
+                    self.add_event = None;
+                    self.add_conn = None;
+                    self.add_source = None;
+                    self.selected_source = None;
+                    self.show_views = false;
                 }
-            });
+            }
 
             // ── Arrow-key navigation ──────────────────────────────────────────
             if !ctx.memory(|m| m.focused().is_some()) {
@@ -274,6 +314,5 @@ impl App {
                 }
             }
         });
-
     }
 }

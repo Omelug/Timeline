@@ -46,7 +46,7 @@ impl Drop for ProxyGuard {
     }
 }
 
-const PROXY_CONNECT_WAIT_MS: u64 = 5_000;
+const PROXY_CONNECT_WAIT_MS: u64 = 1_000;
 
 /// Acquire the best available proxy (LRU, never-used first).
 /// - Pool disabled/empty → Ok(None), no wait.
@@ -84,6 +84,7 @@ fn acquire_proxy(handle: &WorkerHandle) -> Result<Option<String>, ()> {
 /// Returns true if cancelled.
 fn switch_proxy(handle: &WorkerHandle, proxy: &mut Option<String>) -> bool {
     if let Some(ref url) = *proxy {
+        crate::proxy::report_error(url);
         crate::proxy::release(url);
         *proxy = None;
     }
@@ -107,7 +108,10 @@ pub(crate) fn fetch_with_retry(
     let mut attempt = 0u32;
     loop {
         match scraper::get_raw(url, proxy.as_deref()) {
-            Ok(html) => return Ok(html),
+            Ok(html) => {
+                if let Some(ref u) = *proxy { crate::proxy::report_success(u); }
+                return Ok(html);
+            }
             Err(e) if e == "CLOUDFLARE" => {
                 if handle.self_pause("⛔ Cloudflare protection detected — paused. Try again later or from a different network.") {
                     return Err("cancelled".into());
@@ -134,7 +138,11 @@ pub(crate) fn fetch_with_retry(
             }
             Err(e) if e.contains("Dns Failed") || e.contains("Name or service not known")
                     || e.contains("Connection refused") || e.contains("Connection Failed")
-                    || e.contains("Proxy failed") || e.contains("timed out") => {
+                    || e.contains("Proxy failed") || e.contains("timed out")
+                    || e.contains("EOF") || e.contains("reset") || e.contains("broken pipe")
+                    || e.contains("Header field") || e.contains("Network Error")
+                    || e.contains("Wrong number of tokens") || e.contains("Bad Status") => {
+                handle.log(format!("⚠ Connection error: {e}"));
                 handle.message("⚠ Connection failed — switching proxy…".to_string());
                 if switch_proxy(handle, proxy) { return Err("cancelled".into()); }
                 delay_ms = 2_000;
@@ -450,6 +458,66 @@ pub fn run_import_from_cache(
     let ev_count = data.events.len();
     import_queue.lock().unwrap().push(("gsmarena_api".into(), data));
     handle.message(format!("{brand_name}: imported {ev_count} events from cache"));
+    handle.done();
+}
+
+pub fn run_download_brand(
+    brand_id: String,
+    brand_name: String,
+    project_path: PathBuf,
+    handle: WorkerHandle,
+) {
+    let db = match PluginDb::open(&project_path) {
+        Ok(d) => d, Err(e) => { handle.error(format!("DB: {e}")); return; }
+    };
+
+    let pause_on_rl = db.get_setting("pause_on_ratelimit").as_deref() != Some("false");
+    let fetch_details = db.get_setting("fetch_details").as_deref() != Some("false");
+    let delay_ms = download_delay_ms(&db);
+
+    let mut guard = ProxyGuard(match acquire_proxy(&handle) {
+        Ok(p) => p, Err(()) => return,
+    });
+    let proxy = &mut guard.0;
+
+    let brand = Brand {
+        id: brand_id.clone(),
+        name: brand_name.clone(),
+        slug: brand_id.trim_end_matches(|c: char| c.is_ascii_digit())
+            .trim_end_matches("-phones-").to_string(),
+        fetched_at: Utc::now(), updated_at: Utc::now(),
+    };
+
+    match ensure_brand_phones(&db, &brand, &handle, proxy) {
+        Ok(n) => handle.log(format!("{brand_name}: {n} phones")),
+        Err(e) => { handle.error(format!("{brand_name}: {e}")); return; }
+    }
+
+    if fetch_details {
+        let phones = db.get_phones_for_brand(&brand_id).unwrap_or_default();
+        let total = phones.len();
+        handle.message(format!("Fetching details for {total} {brand_name} phones…"));
+        let mut fetched = 0;
+        for (i, phone) in phones.iter().enumerate() {
+            if handle.poll() { return; }
+            let url = phone.url.as_deref().unwrap_or("");
+            if url.is_empty() { continue; }
+            loop {
+                match ensure_phone_detail(&db, &phone.id, &phone.name, url, &handle, pause_on_rl, proxy) {
+                    Ok(true) => { fetched += 1; if polite_delay(&handle, delay_ms) { return; } break; }
+                    Ok(false) => break,
+                    Err(e) if e == "cancelled" => return,
+                    Err(e) if e == "BLOCKED" => {
+                        handle.message("⛔ Empty page (block) — switching proxy…".to_string());
+                        if switch_proxy(&handle, proxy) { return; }
+                    }
+                    Err(e) => { handle.log(format!("  [{}/{}] {}: {e}", i+1, total, phone.name)); break; }
+                }
+            }
+        }
+        handle.message(format!("{brand_name}: {fetched} details fetched ({} from cache)", total - fetched));
+    }
+
     handle.done();
 }
 

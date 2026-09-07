@@ -1,7 +1,7 @@
 { pkgs ? import <nixpkgs> {} }:
 
 pkgs.mkShell {
-  nativeBuildInputs = [ pkgs.pkg-config pkgs.rustup pkgs.git pkgs.nodejs ];
+  nativeBuildInputs = [ pkgs.pkg-config pkgs.rustup pkgs.git pkgs.nodejs pkgs.perf pkgs.flamegraph ];
 
   buildInputs = [
     pkgs.wayland

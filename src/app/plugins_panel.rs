@@ -9,7 +9,11 @@ impl App {
         let mut do_import_url: Option<(String, String)> = None;
         let mut do_save_settings = false;
         let mut do_save_proxy = false;
+        let mut do_merge_proxy = false;
         let mut do_toggle_enabled: Option<bool> = None;
+        let mut do_set_min_rest: Option<u64> = None;
+        let mut do_save_list_sources = false;
+        let mut do_fetch_list_source: Option<usize> = None;
 
         CentralPanel::default().show(ctx, |ui| {
             // Top-level tab: Plugins | Proxy
@@ -26,21 +30,27 @@ impl App {
             });
             ui.separator();
 
-            if cur_panel == "proxy" {
+            if cur_panel == "proxy" { ScrollArea::vertical().id_salt("proxy_tab_scroll").show(ui, |ui| {
                 // Snapshot pool state (no borrow into self later)
-                let (enabled, entries) = {
+                let (enabled, entries, source_stats) = {
                     let arc = crate::proxy::pool();
                     let p = arc.lock().unwrap();
                     (p.enabled,
                      p.entries.iter()
-                         .map(|e| (e.url.clone(), e.in_use, e.last_used))
-                         .collect::<Vec<(String, bool, Option<chrono::DateTime<chrono::Utc>>)>>())
+                         .map(|e| (e.url.clone(), e.in_use, e.last_used, e.score, e.broken, e.connected))
+                         .collect::<Vec<_>>(),
+                     p.source_stats.clone())
                 };
 
                 // Init text area from current proxy list once
                 if !self.plugin_settings.contains_key("_proxy::text") {
-                    let text = entries.iter().map(|(u, _, _)| u.as_str()).collect::<Vec<_>>().join("\n");
+                    let text = entries.iter().map(|(u, _, _, _, _, _)| u.as_str()).collect::<Vec<_>>().join("\n");
                     self.plugin_settings.insert("_proxy::text".into(), text);
+                }
+                // Init min rest hours from pool once
+                if !self.plugin_settings.contains_key("_proxy::min_rest_h") {
+                    self.plugin_settings.insert("_proxy::min_rest_h".into(),
+                        crate::proxy::get_min_rest_hours().to_string());
                 }
 
                 // Enable toggle
@@ -49,36 +59,52 @@ impl App {
                     do_toggle_enabled = Some(en);
                 }
 
+                // Min rest time
+                ui.horizontal(|ui| {
+                    ui.label("Min rest between uses (hours):");
+                    let h_str = self.plugin_settings.entry("_proxy::min_rest_h".into()).or_insert_with(|| "24".into());
+                    let r = ui.add(egui::TextEdit::singleline(h_str).desired_width(50.0));
+                    if r.lost_focus() {
+                        if let Ok(h) = h_str.trim().parse::<u64>() {
+                            do_set_min_rest = Some(h);
+                        }
+                    }
+                });
+
                 ui.add_space(4.0);
 
                 // Status table
                 if !entries.is_empty() {
+                    let row_h = ui.text_style_height(&egui::TextStyle::Body)
+                        + ui.spacing().item_spacing.y;
                     ScrollArea::vertical()
                         .max_height(160.0)
                         .id_salt("proxy_status_scroll")
-                        .show(ui, |ui| {
-                            egui::Grid::new("proxy_status")
-                                .num_columns(3)
-                                .spacing([12.0, 2.0])
-                                .show(ui, |ui| {
-                                    for (url, in_use, last_used) in &entries {
-                                        ui.monospace(url);
-                                        if *in_use {
-                                            ui.label(egui::RichText::new("in use").color(egui::Color32::YELLOW));
-                                        } else {
-                                            ui.label(egui::RichText::new("free").weak());
-                                        }
-                                        let age = match last_used {
-                                            None => "never used".to_string(),
-                                            Some(t) => {
-                                                let secs = (chrono::Utc::now() - t).num_seconds().max(0);
-                                                format!("{}s ago", secs)
-                                            }
-                                        };
-                                        ui.label(egui::RichText::new(age).weak());
-                                        ui.end_row();
+                        .show_rows(ui, row_h, entries.len(), |ui, range| {
+                            for idx in range {
+                                let (url, in_use, last_used, score, broken, connected) = &entries[idx];
+                                ui.horizontal(|ui| {
+                                    ui.monospace(url);
+                                    if *broken {
+                                        ui.label(egui::RichText::new("broken").color(egui::Color32::RED));
+                                    } else if *in_use {
+                                        ui.label(egui::RichText::new("in use").color(egui::Color32::YELLOW));
+                                    } else if *connected {
+                                        ui.label(egui::RichText::new("ok").color(egui::Color32::GREEN));
+                                    } else {
+                                        ui.label(egui::RichText::new("untested").weak());
                                     }
+                                    let score_color = if *score < -5 { egui::Color32::RED }
+                                        else if *score < 0 { egui::Color32::YELLOW }
+                                        else { egui::Color32::GRAY };
+                                    ui.label(egui::RichText::new(format!("{score:+}")).color(score_color).small());
+                                    let age = match last_used {
+                                        None => "never".to_string(),
+                                        Some(t) => t.format("%H:%M:%S").to_string(),
+                                    };
+                                    ui.label(egui::RichText::new(age).weak());
                                 });
+                            }
                         });
                     ui.separator();
                 }
@@ -88,22 +114,124 @@ impl App {
                 ui.weak("ip:port  socks5://ip:port  socks4://ip:port  http://ip:port");
                 {
                     let proxy_text = self.plugin_settings.entry("_proxy::text".into()).or_default();
-                    ScrollArea::vertical()
-                        .max_height(180.0)
-                        .id_salt("proxy_list_scroll")
-                        .show(ui, |ui| {
-                            ui.add(
-                                egui::TextEdit::multiline(proxy_text)
-                                    .desired_rows(8)
-                                    .desired_width(f32::INFINITY)
-                                    .font(egui::TextStyle::Monospace),
-                            );
+                    let line_count = proxy_text.lines().count();
+                    // ponytail: TextEdit lays out all lines every frame — unusable above ~1000
+                    if line_count > 500 {
+                        ui.label(format!("{line_count} proxies loaded"));
+                        ui.horizontal(|ui| {
+                            if ui.button("Save & apply").clicked() { do_save_proxy = true; }
+                            if ui.button("Clear").clicked() { proxy_text.clear(); do_save_proxy = true; }
+                            if ui.button("📂 Load (replace)").clicked() {
+                                if let Some(path) = rfd::FileDialog::new().add_filter("txt", &["txt"]).pick_file() {
+                                    if let Ok(text) = std::fs::read_to_string(&path) {
+                                        *proxy_text = text;
+                                        do_save_proxy = true;
+                                    }
+                                }
+                            }
+                            if ui.button("📂 Load (merge)").clicked() {
+                                if let Some(path) = rfd::FileDialog::new().add_filter("txt", &["txt"]).pick_file() {
+                                    if let Ok(text) = std::fs::read_to_string(&path) {
+                                        proxy_text.push('\n');
+                                        proxy_text.push_str(&text);
+                                        do_merge_proxy = true;
+                                    }
+                                }
+                            }
                         });
-                    if ui.button("Save & apply").clicked() {
-                        do_save_proxy = true;
+                    } else {
+                        ScrollArea::vertical()
+                            .max_height(180.0)
+                            .id_salt("proxy_list_scroll")
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::TextEdit::multiline(proxy_text)
+                                        .desired_rows(8)
+                                        .desired_width(f32::INFINITY)
+                                        .font(egui::TextStyle::Monospace),
+                                );
+                            });
+                        ui.horizontal(|ui| {
+                            if ui.button("Save & apply").clicked() { do_save_proxy = true; }
+                            if ui.button("Merge & apply").on_hover_text("Add new proxies without resetting existing ones").clicked() {
+                                do_merge_proxy = true;
+                            }
+                        });
                     }
                 } // proxy_text borrow released
-            } else {
+
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(4.0);
+                ui.label("Proxy Lists");
+                ui.weak("URLs pointing to a text file with one proxy per line — downloaded periodically and merged into the pool. Success rate = working / imported.");
+
+                // Render list sources from draft (take to get &mut without borrow conflict)
+                let mut draft = std::mem::take(&mut self.proxy_list_draft);
+                let mut remove_idx: Option<usize> = None;
+                for (i, src) in draft.iter_mut().enumerate() {
+                    ui.add_space(4.0);
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            if ui.checkbox(&mut src.enabled, "").changed() { do_save_list_sources = true; }
+                            ui.label("URL:");
+                            if ui.add(egui::TextEdit::singleline(&mut src.url).desired_width(280.0)).lost_focus() {
+                                do_save_list_sources = true;
+                            }
+                            ui.label("Prefix:");
+                            if ui.add(egui::TextEdit::singleline(&mut src.prefix)
+                                .hint_text("socks5://")
+                                .desired_width(100.0))
+                                .lost_focus()
+                            { do_save_list_sources = true; }
+                            ui.label("Every");
+                            if ui.add(egui::DragValue::new(&mut src.interval_mins).range(1..=u64::MAX)).changed() {
+                                do_save_list_sources = true;
+                            }
+                            ui.label("min");
+                            let dl_btn = ui.add_enabled(src.enabled, egui::Button::new("Download"));
+                            if dl_btn.on_hover_text("Download now (only when enabled)").clicked() {
+                                do_fetch_list_source = Some(i);
+                            }
+                            if ui.button("✕").clicked() { remove_idx = Some(i); }
+                        });
+                        ui.horizontal(|ui| {
+                            if let Some(t) = src.last_fetched {
+                                ui.weak(format!("Last fetched: {}", t.format("%Y-%m-%d %H:%M:%S UTC")));
+                            }
+                            let sid = crate::proxy::source_id_for_url(&src.url);
+                            if let Some(st) = source_stats.get(&sid) {
+                                let total = st.success + st.errors;
+                                if total > 0 {
+                                    let rate = st.rate() * 100.0;
+                                    let color = if rate >= 80.0 { egui::Color32::GREEN }
+                                        else if rate >= 50.0 { egui::Color32::YELLOW }
+                                        else { egui::Color32::RED };
+                                    ui.label(egui::RichText::new(
+                                        format!("  {} ok / {} err ({:.0}%)", st.success, st.errors, rate)
+                                    ).color(color).small());
+                                } else if st.imported > 0 {
+                                    ui.label(egui::RichText::new(
+                                        format!("  {} imported, no attempts yet", st.imported)
+                                    ).weak().small());
+                                }
+                            }
+                        });
+                    });
+                }
+                if let Some(i) = remove_idx { draft.remove(i); do_save_list_sources = true; }
+                if ui.button("+ Add proxy list URL").clicked() {
+                    draft.push(crate::proxy::ProxyListSource {
+                        url: String::new(),
+                        prefix: String::new(),
+                        enabled: true,
+                        interval_mins: 24 * 60,
+                        last_fetched: None,
+                    });
+                    do_save_list_sources = true;
+                }
+                self.proxy_list_draft = draft;
+            }); } else {
                 // ── Plugin list ──────────────────────────────────────────────
                 ScrollArea::vertical().show(ui, |ui| {
                     for plugin in plugins::all() {
@@ -164,6 +292,9 @@ impl App {
 
         // ── Deferred actions ─────────────────────────────────────────────────
 
+        if let Some(h) = do_set_min_rest {
+            crate::proxy::set_min_rest_hours(h);
+        }
         if let Some(en) = do_toggle_enabled {
             let urls: Vec<_> = {
                 let arc = crate::proxy::pool();
@@ -171,6 +302,11 @@ impl App {
                 p.entries.iter().map(|e| e.url.clone()).collect()
             };
             crate::proxy::save(&self.project_path, en, urls);
+        }
+        if do_merge_proxy {
+            let text = self.plugin_settings.get("_proxy::text").cloned().unwrap_or_default();
+            let proxies = crate::proxy::parse_proxy_list(&text);
+            crate::proxy::merge(&self.project_path, proxies);
         }
         if do_save_proxy {
             let text = self.plugin_settings.get("_proxy::text").cloned().unwrap_or_default();
@@ -218,5 +354,14 @@ impl App {
             }
         }
         if do_save_settings { self.save_plugin_settings(); }
+
+        if do_save_list_sources {
+            crate::proxy::set_list_sources(&self.project_path, self.proxy_list_draft.clone());
+        }
+        if let Some(i) = do_fetch_list_source {
+            if let Some(src) = self.proxy_list_draft.get(i).cloned() {
+                crate::proxy::fetch_list_source(src, self.project_path.clone());
+            }
+        }
     }
 }

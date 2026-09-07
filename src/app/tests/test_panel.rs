@@ -1,4 +1,4 @@
-use super::*;
+use super::super::*;
 use super::scenarios::ALL as SCENARIOS;
 
 fn visible_indices() -> Vec<usize> {
@@ -9,7 +9,7 @@ fn visible_indices() -> Vec<usize> {
 }
 
 impl App {
-    pub(super) fn test_panel(&mut self, ctx: &egui::Context) {
+    pub(in super::super) fn test_panel(&mut self, ctx: &egui::Context) {
         let mut do_close = false;
         let mut do_open_scenario: Option<usize> = None;
         let mut do_step = false;
