@@ -12,7 +12,7 @@ impl App {
                 let ea = &self.events[a];
                 let eb = &self.events[b];
                 match (ea.time, eb.time) {
-                    (Some(ta), Some(tb)) => tb.cmp(&ta),
+                    (Some(ta), Some(tb)) => tb.cmp(&ta).then(ea.info.id.cmp(&eb.info.id)),
                     (Some(_), None)      => std::cmp::Ordering::Less,
                     (None, Some(_))      => std::cmp::Ordering::Greater,
                     (None, None)         => ea.info.name.cmp(&eb.info.name),

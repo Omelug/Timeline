@@ -12,7 +12,7 @@ impl App {
         let mut sorted_tags = self.tags.clone();
         sorted_tags.sort_by_key(|t| t.order);
 
-        // O(n) id→tag map so full_name is O(depth) per tag instead of O(n×depth)
+        // O(n) id→tag map so full_name is O(depth) per tag
         let tag_by_id: HashMap<Uuid, &TagDoc> = sorted_tags.iter().map(|t| (t.id, t)).collect();
         let full_names: HashMap<Uuid, String> = sorted_tags.iter().map(|t| {
             let mut parts: Vec<&str> = t.prefix.iter()
