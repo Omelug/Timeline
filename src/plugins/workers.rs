@@ -77,7 +77,7 @@ impl WorkerHandle {
         }
     }
 
-    fn block_until_resume(&self, reason: String) -> bool {
+    pub fn block_until_resume(&self, reason: String) -> bool {
         self.send(WorkerUpdate { status: Some(WorkerStatus::Paused(reason.clone())), message: None, log_entry: Some(format!("Paused: {reason}")) });
         loop {
             match self.cmd_rx.recv() {
@@ -139,11 +139,29 @@ struct WorkerEntry {
     update_rx: mpsc::Receiver<WorkerUpdate>,
 }
 
-#[derive(Clone, Default)]
-pub struct WorkerRegistry(Arc<Mutex<Vec<WorkerEntry>>>);
+struct WorkerRegistryInner {
+    entries: Vec<WorkerEntry>,
+    /// When true, next spawn() wraps the closure to block until first Resume.
+    start_paused: bool,
+}
+
+#[derive(Clone)]
+pub struct WorkerRegistry(Arc<Mutex<WorkerRegistryInner>>);
+
+impl Default for WorkerRegistry {
+    fn default() -> Self {
+        Self(Arc::new(Mutex::new(WorkerRegistryInner { entries: Vec::new(), start_paused: false })))
+    }
+}
 
 impl WorkerRegistry {
+    /// Set whether the next spawn calls start paused (used during restore).
+    pub fn set_start_paused(&self, v: bool) {
+        self.0.lock().unwrap().start_paused = v;
+    }
+
     /// Spawn a worker. Returns false if a running/paused worker with the same name exists.
+    /// If `set_start_paused(true)` was called, the thread blocks until Resume before running `f`.
     pub fn spawn(
         &self,
         name: impl Into<String>,
@@ -155,11 +173,12 @@ impl WorkerRegistry {
         let plugin_id = plugin_id.into();
         let spawn_args = spawn_args.into();
 
-        let mut entries = self.0.lock().unwrap();
-        if entries.iter().any(|e| e.info.name == name && e.info.status.is_active()) {
+        let mut inner = self.0.lock().unwrap();
+        if inner.entries.iter().any(|e| e.info.name == name && e.info.status.is_active()) {
             return false;
         }
 
+        let start_paused = inner.start_paused;
         let (cmd_tx, cmd_rx) = mpsc::sync_channel(8);
         let (update_tx, update_rx) = mpsc::channel();
         let handle = WorkerHandle { cmd_rx, update_tx };
@@ -174,22 +193,27 @@ impl WorkerRegistry {
             spawn_args,
             log: Vec::new(),
         };
-        entries.push(WorkerEntry { info, cmd_tx, update_rx });
-        std::thread::spawn(move || f(handle));
+        inner.entries.push(WorkerEntry { info, cmd_tx, update_rx });
+        std::thread::spawn(move || {
+            if start_paused && handle.block_until_resume("Restored after restart".into()) {
+                return;
+            }
+            f(handle);
+        });
         true
     }
 
     pub fn send_cmd(&self, id: Uuid, cmd: WorkerCmd) {
-        let entries = self.0.lock().unwrap();
-        if let Some(e) = entries.iter().find(|e| e.info.id == id) {
+        let inner = self.0.lock().unwrap();
+        if let Some(e) = inner.entries.iter().find(|e| e.info.id == id) {
             e.cmd_tx.try_send(cmd).ok();
         }
     }
 
     /// Drain pending status updates from all workers. Call each egui frame.
     pub fn poll(&self) {
-        let mut entries = self.0.lock().unwrap();
-        for entry in entries.iter_mut() {
+        let mut inner = self.0.lock().unwrap();
+        for entry in inner.entries.iter_mut() {
             while let Ok(u) = entry.update_rx.try_recv() {
                 if let Some(s) = u.status { entry.info.status = s; }
                 if let Some(m) = u.message { entry.info.message = m; }
@@ -205,17 +229,17 @@ impl WorkerRegistry {
     }
 
     pub fn infos(&self) -> Vec<WorkerInfo> {
-        self.0.lock().unwrap().iter().map(|e| e.info.clone()).collect()
+        self.0.lock().unwrap().entries.iter().map(|e| e.info.clone()).collect()
     }
 
     pub fn active_infos(&self) -> Vec<WorkerInfo> {
-        self.0.lock().unwrap().iter()
+        self.0.lock().unwrap().entries.iter()
             .filter(|e| e.info.status.is_active())
             .map(|e| e.info.clone())
             .collect()
     }
 
     pub fn remove_done(&self) {
-        self.0.lock().unwrap().retain(|e| e.info.status.is_active());
+        self.0.lock().unwrap().entries.retain(|e| e.info.status.is_active());
     }
 }

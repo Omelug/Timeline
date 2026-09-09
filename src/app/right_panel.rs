@@ -55,6 +55,34 @@ impl App {
         let mut do_add_source_to_event: Option<(Uuid, Uuid)> = None;
         let mut do_delete_multi = false;
 
+        // Prevent markdown tables from auto-expanding the panel.
+        // If PanelState grew wider than our stored user width and the resize handle
+        // is not being dragged, it was content-driven — reset to stored width.
+        let panel_id = egui::Id::new("right_panel");
+        let resize_id = panel_id.with("__resize");
+        let is_resizing = ctx.is_being_dragged(resize_id);
+        if !is_resizing {
+            if let Some(state) = egui::containers::panel::PanelState::load(ctx, panel_id) {
+                let w = state.rect.width();
+                if w > self.right_panel_width + 0.5 {
+                    // content expanded panel — write back user width
+                    ctx.data_mut(|d| {
+                        let mut s = state;
+                        s.rect.min.x = s.rect.max.x - self.right_panel_width;
+                        d.insert_persisted(panel_id, s);
+                    });
+                } else if w < self.right_panel_width - 0.5 {
+                    // user dragged it smaller — follow
+                    self.right_panel_width = w;
+                }
+            }
+        } else {
+            // user is dragging — update our stored width to match
+            if let Some(state) = egui::containers::panel::PanelState::load(ctx, panel_id) {
+                self.right_panel_width = state.rect.width();
+            }
+        }
+
         SidePanel::right("right_panel").default_width(320.0).show(ctx, |ui| {
             ScrollArea::vertical().show(ui, |ui| {
                 if self.add_event.is_some() {

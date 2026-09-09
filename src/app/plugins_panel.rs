@@ -31,16 +31,25 @@ impl App {
             ui.separator();
 
             if cur_panel == "proxy" { ScrollArea::vertical().id_salt("proxy_tab_scroll").show(ui, |ui| {
-                // Snapshot pool state (no borrow into self later)
-                let (enabled, entries, source_stats) = {
+                // Only re-snapshot when pool changes (wake_count acts as version).
+                // Lock is now near-instant on idle frames — no contention with worker threads.
+                {
                     let arc = crate::proxy::pool();
                     let p = arc.lock().unwrap();
-                    (p.enabled,
-                     p.entries.iter()
-                         .map(|e| (e.url.clone(), e.in_use, e.last_used, e.score, e.broken, e.connected))
-                         .collect::<Vec<_>>(),
-                     p.source_stats.clone())
-                };
+                    if p.wake_count != self.proxy_cache_version {
+                        self.proxy_cache_version = p.wake_count;
+                        self.proxy_cache_enabled = p.enabled;
+                        self.proxy_cache_entries = std::sync::Arc::new(p.entries.iter()
+                            .map(|e| (e.url.clone(), e.in_use, e.last_used, e.score, e.broken, e.connected))
+                            .collect());
+                        self.proxy_cache_stats = p.source_stats.clone();
+                    }
+                }
+                // Clone from cache (no lock, no contention) — borrow checker needs owned values
+                // alongside self.plugin_settings mutations below.
+                let enabled = self.proxy_cache_enabled;
+                let entries = std::sync::Arc::clone(&self.proxy_cache_entries); // O(1) — just refcount
+                let source_stats = self.proxy_cache_stats.clone();
 
                 // Init text area from current proxy list once
                 if !self.plugin_settings.contains_key("_proxy::text") {
@@ -114,9 +123,12 @@ impl App {
                 ui.weak("ip:port  socks5://ip:port  socks4://ip:port  http://ip:port");
                 {
                     let proxy_text = self.plugin_settings.entry("_proxy::text".into()).or_default();
-                    let line_count = proxy_text.lines().count();
                     // ponytail: TextEdit lays out all lines every frame — unusable above ~1000
-                    if line_count > 500 {
+                    // Short-circuit: if string is large we know it's >500 lines without counting.
+                    let is_large = proxy_text.len() > 8_192
+                        || proxy_text.bytes().filter(|&b| b == b'\n').take(501).count() > 500;
+                    if is_large {
+                        let line_count = proxy_text.bytes().filter(|&b| b == b'\n').count() + 1;
                         ui.label(format!("{line_count} proxies loaded"));
                         ui.horizontal(|ui| {
                             if ui.button("Save & apply").clicked() { do_save_proxy = true; }

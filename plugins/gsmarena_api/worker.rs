@@ -141,7 +141,8 @@ pub(crate) fn fetch_with_retry(
                     || e.contains("Proxy failed") || e.contains("timed out")
                     || e.contains("EOF") || e.contains("reset") || e.contains("broken pipe")
                     || e.contains("Header field") || e.contains("Network Error")
-                    || e.contains("Wrong number of tokens") || e.contains("Bad Status") => {
+                    || e.contains("Wrong number of tokens") || e.contains("Bad Status")
+                    || e.contains("error sending request") => {
                 handle.log(format!("⚠ Connection error: {e}"));
                 handle.message("⚠ Connection failed — switching proxy…".to_string());
                 if switch_proxy(handle, proxy) { return Err("cancelled".into()); }

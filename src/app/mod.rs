@@ -19,6 +19,7 @@ use crate::{
 };
 
 mod canvas;
+mod graph_layout;
 mod connections;
 mod navbar;
 mod right_panel;
@@ -239,6 +240,8 @@ pub struct App {
     pub(super) active_tab: Tab,
     pub(super) tag_search: String,
     pub(super) edit_tag_input: String,
+    pub(super) tag_query_draft: String,
+    pub(super) tag_query_dirty_since: Option<std::time::Instant>,
     pub(super) conn_type_edit_id: Option<Uuid>,
     pub(super) conn_type_edit_name: String,
     pub(super) conn_type_edit_color: [u8; 3],
@@ -268,7 +271,12 @@ pub struct App {
     pub(super) workers: WorkerRegistry,
     pub(super) import_queue: ImportQueue,
     pub(super) proxy_list_draft: Vec<crate::proxy::ProxyListSource>,
+    pub(super) proxy_cache_version: u64,
+    pub(super) proxy_cache_enabled: bool,
+    pub(super) proxy_cache_entries: std::sync::Arc<Vec<(String, bool, Option<chrono::DateTime<chrono::Utc>>, i32, bool, bool)>>,
+    pub(super) proxy_cache_stats: std::collections::HashMap<String, crate::proxy::SourceStats>,
     pub(super) app_settings: AppSettings,
+    pub(super) right_panel_width: f32,
 
     pub(super) scroll_to_event: Option<Uuid>,
 
@@ -277,7 +285,11 @@ pub struct App {
     pub(super) timeline_cache_ids: Vec<Uuid>,
     pub(super) timeline_cache_event_row: HashMap<Uuid, usize>,
     pub(super) timeline_cache_conn_ids: Vec<Uuid>,
-    pub(super) timeline_cache_src_lane_map: HashMap<Uuid, usize>,
+    pub(super) timeline_cache_src_lane_map: HashMap<Uuid, usize>,  // src_id → assigned column
+    pub(super) timeline_cache_conn_col_map: HashMap<Uuid, usize>,  // conn_id → assigned column
+    pub(super) timeline_cache_orphan_col: usize,
+    pub(super) timeline_cache_orphan_rows: Vec<usize>,
+    pub(super) timeline_cache_total_cols: usize,
     pub(super) timeline_cache_src_rows: HashMap<Uuid, Vec<usize>>,
     pub(super) timeline_cache_conn_rows: HashMap<Uuid, Vec<usize>>,
     pub(super) timeline_cache_version: u64,
@@ -372,6 +384,8 @@ impl App {
             active_tab: Tab::File,
             tag_search: String::new(),
             edit_tag_input: String::new(),
+            tag_query_draft: String::new(),
+            tag_query_dirty_since: None,
             conn_type_edit_id: None,
             conn_type_edit_name: String::new(),
             conn_type_edit_color: [100, 180, 255],
@@ -395,13 +409,22 @@ impl App {
             workers,
             import_queue,
             proxy_list_draft: crate::proxy::get_list_sources(),
+            proxy_cache_version: u64::MAX,
+            proxy_cache_enabled: false,
+            proxy_cache_entries: std::sync::Arc::new(Vec::new()),
+            proxy_cache_stats: std::collections::HashMap::new(),
             app_settings,
+            right_panel_width: 320.0,
             scroll_to_event: None,
             data_version: 0,
             timeline_cache_ids: Vec::new(),
             timeline_cache_event_row: HashMap::new(),
             timeline_cache_conn_ids: Vec::new(),
             timeline_cache_src_lane_map: HashMap::new(),
+            timeline_cache_conn_col_map: HashMap::new(),
+            timeline_cache_orphan_col: 0,
+            timeline_cache_orphan_rows: Vec::new(),
+            timeline_cache_total_cols: 1,
             timeline_cache_src_rows: HashMap::new(),
             timeline_cache_conn_rows: HashMap::new(),
             timeline_cache_version: u64::MAX, // force first build
@@ -962,6 +985,7 @@ impl App {
             .unwrap_or_default();
 
         let pctx_data = (self.project_path.clone(), self.import_queue.clone());
+        self.workers.set_start_paused(true);
         for info in infos {
             for plugin in plugins::all() {
                 if plugin.plugin_id() == info.plugin_id {
@@ -975,6 +999,7 @@ impl App {
                 }
             }
         }
+        self.workers.set_start_paused(false);
     }
 
     /// Switch the app to a fresh temp DB for scenario `idx`, saving the current path.
@@ -1095,6 +1120,16 @@ impl eframe::App for App {
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(
             format!("Timeline — {}", self.project_path.display())
         ));
+
+        // Apply tag_query debounce: commit draft to filter after 400ms or Enter
+        if let Some(since) = self.tag_query_dirty_since {
+            if since.elapsed() >= std::time::Duration::from_millis(400) {
+                self.filter.tag_query = self.tag_query_draft.clone();
+                self.tag_query_dirty_since = None;
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            }
+        }
 
         // Auto-save filter to active view when it changes
         if self.filter != self.prev_filter {

@@ -70,8 +70,21 @@ impl App {
         let shift = ctx.input(|i| i.modifiers.shift);
 
         SidePanel::left("navbar").default_width(220.0).show(ctx, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.filter.tag_query)
+            // Sync draft when filter.tag_query is changed externally (e.g. tag link clicks)
+            if self.filter.tag_query != self.tag_query_draft
+                && self.tag_query_dirty_since.is_none()
+            {
+                self.tag_query_draft = self.filter.tag_query.clone();
+            }
+            let r = ui.add(egui::TextEdit::singleline(&mut self.tag_query_draft)
                 .hint_text("tags: colors::(red|blue)").desired_width(f32::INFINITY));
+            if r.changed() {
+                self.tag_query_dirty_since = Some(std::time::Instant::now());
+            }
+            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                self.filter.tag_query = self.tag_query_draft.clone();
+                self.tag_query_dirty_since = None;
+            }
             ui.add(egui::TextEdit::singleline(&mut self.filter.name_query)
                 .hint_text("name…").desired_width(f32::INFINITY));
             ui.add(egui::TextEdit::singleline(&mut self.filter.desc_query)

@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use std::collections::HashMap;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::{Row, AnyConnection};
+use sqlx::{Row, SqliteConnection};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 
 // ── In-memory pool ────────────────────────────────────────────────────────────
 
@@ -169,6 +170,7 @@ impl ProxyPool {
             st.success += 1;
             db_send(DbOp::SetSourceStats { source_id: sid.clone(), stats: st.clone() });
         }
+        self.wake_count = self.wake_count.wrapping_add(1);
     }
 
     fn add_with_source(&mut self, url: String, source_id: Option<&str>) {
@@ -195,6 +197,7 @@ impl ProxyPool {
                 url, in_use: false, last_used: None,
                 sources, error_count: 0, score: 0, broken: false, connected: false,
             });
+            self.wake_count = self.wake_count.wrapping_add(1);
         }
     }
 }
@@ -243,18 +246,21 @@ fn db_send(op: DbOp) {
 
 // ── DB writer thread ──────────────────────────────────────────────────────────
 
+fn open_opts(db_path: &Path) -> SqliteConnectOptions {
+    SqliteConnectOptions::new()
+        .filename(db_path)
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal)
+}
+
 fn db_writer_loop(rx: mpsc::Receiver<DbOp>, db_path: PathBuf) {
-    sqlx::any::install_default_drivers();
+    if let Some(p) = db_path.parent() { std::fs::create_dir_all(p).ok(); }
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all().build().unwrap();
-    let url = format!("sqlite:{}", db_path.display());
     let pool = rt.block_on(
-        sqlx::any::AnyPoolOptions::new().max_connections(1).connect(&url)
+        SqlitePoolOptions::new().max_connections(1).connect_with(open_opts(&db_path))
     ).expect("proxy db writer");
-    rt.block_on(async {
-        sqlx::query("PRAGMA journal_mode=WAL").execute(&pool).await.ok();
-        init_schema(&pool).await;
-    });
+    rt.block_on(init_schema(&pool));
 
     loop {
         let Ok(op) = rx.recv() else { break };
@@ -269,7 +275,7 @@ fn db_writer_loop(rx: mpsc::Receiver<DbOp>, db_path: PathBuf) {
     }
 }
 
-async fn init_schema(pool: &sqlx::AnyPool) {
+async fn init_schema(pool: &sqlx::SqlitePool) {
     for sql in [
         "CREATE TABLE IF NOT EXISTS pool_config (id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, min_rest_hours INTEGER NOT NULL DEFAULT 24)",
         "INSERT OR IGNORE INTO pool_config (id, enabled, min_rest_hours) VALUES (1, 0, 24)",
@@ -282,7 +288,7 @@ async fn init_schema(pool: &sqlx::AnyPool) {
     }
 }
 
-async fn apply_db_op(tx: &mut AnyConnection, op: DbOp) {
+async fn apply_db_op(tx: &mut SqliteConnection, op: DbOp) {
     match op {
         DbOp::UpdateProxy { url, last_used, error_count, score, broken, connected } => {
             let lu = last_used.map(|t| t.to_rfc3339());
@@ -345,6 +351,7 @@ async fn apply_db_op(tx: &mut AnyConnection, op: DbOp) {
 // ── Load from DB ──────────────────────────────────────────────────────────────
 
 pub fn load(project_path: &Path) {
+    std::fs::create_dir_all(project_path).ok();
     let db_path = project_path.join("proxy.sqlite");
 
     // Start writer thread once
@@ -359,18 +366,12 @@ pub fn load(project_path: &Path) {
         }
     }
 
-    sqlx::any::install_default_drivers();
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    let url = format!("sqlite:{}", db_path.display());
     let db = rt.block_on(
-        sqlx::any::AnyPoolOptions::new().max_connections(1).connect(&url)
+        SqlitePoolOptions::new().max_connections(1).connect_with(open_opts(&db_path))
     ).expect("proxy db load");
 
-    rt.block_on(async {
-        sqlx::query("PRAGMA journal_mode=WAL").execute(&db).await.ok();
-        init_schema(&db).await;
-        migrate_from_json_if_needed(project_path, &db).await;
-    });
+    rt.block_on(init_schema(&db));
 
     let arc = pool();
     let mut p = arc.lock().unwrap();
@@ -534,17 +535,38 @@ fn valid_host_port(s: &str) -> bool {
 fn do_fetch_and_merge(source: ProxyListSource) {
     let Ok(resp) = ureq::get(&source.url).call() else { return };
     let Ok(text) = resp.into_string() else { return };
-    let proxies = parse_proxy_list_with_prefix(&text, &source.prefix);
+    let fetched = parse_proxy_list_with_prefix(&text, &source.prefix);
     let sid = source_id_for_url(&source.url);
     let arc = pool();
     let mut p = arc.lock().unwrap();
+
     if let Some(s) = p.list_sources.iter_mut().find(|s| s.url == source.url) {
         let now = Utc::now();
         s.last_fetched = Some(now);
         db_send(DbOp::UpdateListSourceFetched { url: source.url.clone(), fetched: now });
     }
-    for url in proxies {
-        p.add_with_source(url, Some(&sid));
+
+    // Build dedup set first (O(n)) to avoid O(n²) linear scan in add_with_source.
+    // The set borrows from p.entries, so we drop it before mutating entries.
+    let actually_new: Vec<String> = {
+        let existing: std::collections::HashSet<&str> =
+            p.entries.iter().map(|e| e.url.as_str()).collect();
+        fetched.into_iter().filter(|u| !existing.contains(u.as_str())).collect()
+    };
+
+    if !actually_new.is_empty() {
+        let st = p.source_stats.entry(sid.clone()).or_default();
+        st.imported += actually_new.len() as u32;
+        let stats_snap = st.clone();
+        db_send(DbOp::SetSourceStats { source_id: sid.clone(), stats: stats_snap });
+        for url in actually_new {
+            db_send(DbOp::InsertProxy { url: url.clone() });
+            db_send(DbOp::AddProxySource { url: url.clone(), source_id: sid.clone() });
+            p.entries.push(ProxyEntry {
+                url, in_use: false, last_used: None,
+                sources: vec![sid.clone()], error_count: 0, score: 0, broken: false, connected: false,
+            });
+        }
     }
     p.wake_count = p.wake_count.wrapping_add(1);
 }
@@ -582,81 +604,3 @@ pub fn check_auto_fetch(_project_path: &Path) {
     }
 }
 
-// ── JSON → SQLite migration (runs once on first start after upgrade) ──────────
-
-#[derive(Serialize, Deserialize, Default)]
-struct LegacyConfig {
-    #[serde(default)]
-    enabled: bool,
-    #[serde(default = "legacy_min_rest")]
-    min_rest_hours: u64,
-    #[serde(default)]
-    proxies: Vec<LegacyProxy>,
-    #[serde(default)]
-    list_sources: Vec<ProxyListSource>,
-    #[serde(default)]
-    source_stats: HashMap<String, SourceStats>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct LegacyProxy {
-    url: String,
-    #[serde(default)]
-    last_used: Option<DateTime<Utc>>,
-    #[serde(default)]
-    sources: Vec<String>,
-    #[serde(default)]
-    error_count: i32,
-    #[serde(default)]
-    score: i32,
-    #[serde(default)]
-    broken: bool,
-    #[serde(default)]
-    connected: bool,
-}
-
-fn legacy_min_rest() -> u64 { 24 }
-
-async fn migrate_from_json_if_needed(project_path: &Path, db: &sqlx::AnyPool) {
-    let count: i64 = sqlx::query("SELECT COUNT(*) as cnt FROM proxies")
-        .fetch_one(db).await
-        .map(|r| r.get::<i64, _>("cnt"))
-        .unwrap_or(0);
-    if count > 0 { return; }
-
-    let json_path = project_path.join("proxy.json");
-    let Ok(s) = std::fs::read_to_string(&json_path) else { return };
-    let Ok(cfg) = serde_json::from_str::<LegacyConfig>(&s) else { return };
-
-    if let Ok(mut tx) = db.begin().await {
-        sqlx::query("UPDATE pool_config SET enabled=?, min_rest_hours=? WHERE id=1")
-            .bind(cfg.enabled as i64).bind(cfg.min_rest_hours as i64)
-            .execute(&mut *tx).await.ok();
-        for e in &cfg.proxies {
-            let lu = e.last_used.map(|t| t.to_rfc3339());
-            sqlx::query("INSERT OR IGNORE INTO proxies (url, last_used, error_count, score, broken, connected) VALUES (?,?,?,?,?,?)")
-                .bind(&e.url).bind(lu).bind(e.error_count as i64).bind(e.score as i64)
-                .bind(e.broken as i64).bind(e.connected as i64)
-                .execute(&mut *tx).await.ok();
-            for src in &e.sources {
-                sqlx::query("INSERT OR IGNORE INTO proxy_sources (url, source_id) VALUES (?,?)")
-                    .bind(&e.url).bind(src).execute(&mut *tx).await.ok();
-            }
-        }
-        for ls in &cfg.list_sources {
-            let lf = ls.last_fetched.map(|t| t.to_rfc3339());
-            sqlx::query("INSERT OR IGNORE INTO list_sources (url, prefix, enabled, interval_mins, last_fetched) VALUES (?,?,?,?,?)")
-                .bind(&ls.url).bind(&ls.prefix).bind(ls.enabled as i64)
-                .bind(ls.interval_mins as i64).bind(lf)
-                .execute(&mut *tx).await.ok();
-        }
-        for (sid, st) in &cfg.source_stats {
-            sqlx::query("INSERT OR IGNORE INTO source_stats (source_id, imported, success, errors, broken) VALUES (?,?,?,?,?)")
-                .bind(sid).bind(st.imported as i64).bind(st.success as i64)
-                .bind(st.errors as i64).bind(st.broken as i64)
-                .execute(&mut *tx).await.ok();
-        }
-        tx.commit().await.ok();
-    }
-    std::fs::remove_file(&json_path).ok();
-}
