@@ -35,7 +35,7 @@ impl App {
             .filter(|e| e.time.is_some() && event_visible(e, &self.tags, &self.filter))
             .collect();
         sorted.sort_unstable_by(|a, b| match (a.time, b.time) {
-            (Some(ta), Some(tb)) => tb.cmp(&ta),
+            (Some(ta), Some(tb)) => tb.cmp(&ta).then(a.info.id.cmp(&b.info.id)),
             (Some(_), None)      => std::cmp::Ordering::Less,
             (None, Some(_))      => std::cmp::Ordering::Greater,
             (None, None)         => a.info.name.cmp(&b.info.name),
@@ -206,15 +206,6 @@ impl App {
                 (r0, r1)
             };
 
-            // ── Source lane headers ───────────────────────────────────────────
-            for src in &visible_sources {
-                if let Some(&col) = src_lane_map.get(&src.id) {
-                    let color = src_color_map[&src.id];
-                    draw_slot_label(&painter, horiz, origin, header, pad, slot_gap, node_r,
-                        col, src.name.clone(), color);
-                }
-            }
-
             // ── Source lane lines ─────────────────────────────────────────────
             for src in &visible_sources {
                 let col   = match src_lane_map.get(&src.id) { Some(&c) => c, None => continue };
@@ -328,24 +319,6 @@ impl App {
                 }
             }
 
-            // ── Text separator ────────────────────────────────────────────────
-            let text_anchor = if horiz {
-                origin.y + pad + num_slots as f32 * slot_gap + label_gap
-            } else {
-                origin.x + pad + num_slots as f32 * slot_gap + label_gap
-            };
-            if n_events > 0 {
-                let span = n_events as f32 * step;
-                let (p0, p1) = if horiz {
-                    (egui::pos2(origin.x + header,        text_anchor - 3.0),
-                     egui::pos2(origin.x + header + span, text_anchor - 3.0))
-                } else {
-                    (egui::pos2(text_anchor - 3.0, origin.y + header),
-                     egui::pos2(text_anchor - 3.0, origin.y + header + span))
-                };
-                painter.line_segment([p0, p1], egui::Stroke::new(0.5, Color32::from_gray(50)));
-            }
-
             // ── Event nodes + labels (only visible rows) ──────────────────────
             for row in row_min..=row_max {
                 let ev = match timeline_events.get(row) { Some(e) => e, None => break };
@@ -408,11 +381,20 @@ impl App {
                     ev.info.name.clone(), FontId::proportional(14.0), text_color,
                 ));
                 let text_size = galley.size();
+                let rightmost_col = ev_src_cols.last().map(|&(_, c)| c).unwrap_or(orphan_col);
                 let (label_pos, label_angle) = if horiz {
-                    (egui::pos2(node_pos.x - text_size.y / 2.0, text_anchor), std::f32::consts::FRAC_PI_2)
+                    let label_y = origin.y + pad + rightmost_col as f32 * slot_gap + 2.0 * node_r + label_gap;
+                    (egui::pos2(node_pos.x - text_size.y / 2.0, label_y), std::f32::consts::FRAC_PI_2)
                 } else {
-                    (egui::pos2(text_anchor, node_pos.y - 7.0), 0.0)
+                    let label_x = slot_center(rightmost_col) + node_r + label_gap;
+                    (egui::pos2(label_x, node_pos.y - 7.0), 0.0)
                 };
+                let bg_rect = if horiz {
+                    egui::Rect::from_min_size(label_pos, egui::vec2(text_size.y, text_size.x))
+                } else {
+                    egui::Rect::from_min_size(label_pos, text_size)
+                }.expand(2.0);
+                painter.rect_filled(bg_rect, 2.0, Color32::from_gray(20));
                 let mut ts = egui::epaint::TextShape::new(label_pos, galley, text_color);
                 ts.angle = label_angle;
                 painter.add(ts);
@@ -420,10 +402,7 @@ impl App {
                 // Click on label
                 if let Some(pos) = click {
                     let label_rect = if horiz {
-                        egui::Rect::from_min_size(
-                            egui::pos2(node_pos.x - text_size.y / 2.0, text_anchor),
-                            egui::vec2(text_size.y, text_size.x),
-                        )
+                        egui::Rect::from_min_size(label_pos, egui::vec2(text_size.y, text_size.x))
                     } else {
                         egui::Rect::from_min_size(label_pos, text_size)
                     };

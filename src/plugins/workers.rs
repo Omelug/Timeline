@@ -218,7 +218,7 @@ impl WorkerRegistry {
                 if let Some(s) = u.status { entry.info.status = s; }
                 if let Some(m) = u.message { entry.info.message = m; }
                 if let Some(e) = u.log_entry {
-                    let now = chrono::Utc::now().format("%H:%M:%S").to_string();
+                    let now = Utc::now().format("%H:%M:%S").to_string();
                     entry.info.log.push(format!("[{now}] {e}"));
                     if entry.info.log.len() > MAX_LOG {
                         entry.info.log.remove(0);
