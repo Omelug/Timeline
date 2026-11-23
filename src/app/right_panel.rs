@@ -44,6 +44,8 @@ impl App {
             self.ev_src_cursor = None;
             self.desc_search.clear();
             self.desc_search_open = false;
+            self.edit_tag_input.clear();
+            self.tag_input_cursor = None;
         }
         let mut do_create_event = false;
         let mut do_create_conn = false;
@@ -539,30 +541,48 @@ impl App {
                         }
                     });
                 }
-                ui.horizontal(|ui| {
+                let (te, btn_clicked) = ui.horizontal(|ui| {
                     let te = ui.add(egui::TextEdit::singleline(&mut self.edit_tag_input)
                         .hint_text("tag or a::b::c").desired_width(140.0));
-                    let confirm = ui.small_button("+").clicked()
-                        || (te.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-                    if confirm && !self.edit_tag_input.is_empty() {
-                        *do_add_tag = Some((id, std::mem::take(&mut self.edit_tag_input)));
-                    }
-                });
-                if !self.edit_tag_input.is_empty() {
+                    (te, ui.small_button("+").clicked())
+                }).inner;
+                if te.changed() { self.tag_input_cursor = None; }
+                let suggestions: Vec<String> = if !self.edit_tag_input.is_empty() {
                     let q = self.edit_tag_input.to_lowercase();
-                    let suggestions: Vec<_> = all_tags.iter()
+                    all_tags.iter()
                         .filter(|t| !e.info.tags.contains(&t.id) && t.full_name(&all_tags).to_lowercase().contains(&q))
-                        .map(|t| t.full_name(&all_tags)).collect();
-                    if !suggestions.is_empty() {
-                        ui.horizontal_wrapped(|ui| {
-                            for fname in suggestions {
-                                if ui.small_button(&fname).clicked() {
-                                    *do_add_tag = Some((id, fname));
-                                    self.edit_tag_input.clear();
-                                }
-                            }
-                        });
+                        .map(|t| t.full_name(&all_tags)).collect()
+                } else { vec![] };
+                let n = suggestions.len();
+                if self.tag_input_cursor.is_some_and(|c| c >= n) { self.tag_input_cursor = None; }
+                if te.has_focus() && n > 0 {
+                    if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+                        self.tag_input_cursor = Some(self.tag_input_cursor.map_or(0, |c| (c+1).min(n-1)));
                     }
+                    if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+                        self.tag_input_cursor = Some(self.tag_input_cursor.map_or(0, |c| c.saturating_sub(1)));
+                    }
+                }
+                let enter = te.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if (enter || btn_clicked) && !self.edit_tag_input.is_empty() {
+                    let chosen = self.tag_input_cursor
+                        .and_then(|c| suggestions.get(c).cloned())
+                        .unwrap_or_else(|| std::mem::take(&mut self.edit_tag_input));
+                    self.edit_tag_input.clear();
+                    self.tag_input_cursor = None;
+                    *do_add_tag = Some((id, chosen));
+                }
+                if n > 0 {
+                    let cur = self.tag_input_cursor;
+                    egui::ScrollArea::vertical().max_height(80.0).id_salt("tag_suggest_ev").show(ui, |ui| {
+                        for (i, fname) in suggestions.iter().enumerate() {
+                            if ui.selectable_label(cur == Some(i), fname.as_str()).clicked() {
+                                *do_add_tag = Some((id, fname.clone()));
+                                self.edit_tag_input.clear();
+                                self.tag_input_cursor = None;
+                            }
+                        }
+                    });
                 }
             });
 
@@ -681,30 +701,48 @@ impl App {
                         }
                     });
                 }
-                ui.horizontal(|ui| {
+                let (te, btn_clicked) = ui.horizontal(|ui| {
                     let te = ui.add(egui::TextEdit::singleline(&mut self.edit_tag_input)
                         .hint_text("tag or a::b::c").desired_width(140.0));
-                    let confirm = ui.small_button("+").clicked()
-                        || (te.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-                    if confirm && !self.edit_tag_input.is_empty() {
-                        *do_add_tag = Some((cid, std::mem::take(&mut self.edit_tag_input)));
-                    }
-                });
-                if !self.edit_tag_input.is_empty() {
+                    (te, ui.small_button("+").clicked())
+                }).inner;
+                if te.changed() { self.tag_input_cursor = None; }
+                let suggestions: Vec<String> = if !self.edit_tag_input.is_empty() {
                     let q = self.edit_tag_input.to_lowercase();
-                    let suggestions: Vec<_> = all_tags.iter()
+                    all_tags.iter()
                         .filter(|t| !c.info.tags.contains(&t.id) && t.full_name(&all_tags).to_lowercase().contains(&q))
-                        .map(|t| t.full_name(&all_tags)).collect();
-                    if !suggestions.is_empty() {
-                        ui.horizontal_wrapped(|ui| {
-                            for fname in suggestions {
-                                if ui.small_button(&fname).clicked() {
-                                    *do_add_tag = Some((cid, fname));
-                                    self.edit_tag_input.clear();
-                                }
-                            }
-                        });
+                        .map(|t| t.full_name(&all_tags)).collect()
+                } else { vec![] };
+                let n = suggestions.len();
+                if self.tag_input_cursor.is_some_and(|c| c >= n) { self.tag_input_cursor = None; }
+                if te.has_focus() && n > 0 {
+                    if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+                        self.tag_input_cursor = Some(self.tag_input_cursor.map_or(0, |c| (c+1).min(n-1)));
                     }
+                    if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+                        self.tag_input_cursor = Some(self.tag_input_cursor.map_or(0, |c| c.saturating_sub(1)));
+                    }
+                }
+                let enter = te.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if (enter || btn_clicked) && !self.edit_tag_input.is_empty() {
+                    let chosen = self.tag_input_cursor
+                        .and_then(|c| suggestions.get(c).cloned())
+                        .unwrap_or_else(|| std::mem::take(&mut self.edit_tag_input));
+                    self.edit_tag_input.clear();
+                    self.tag_input_cursor = None;
+                    *do_add_tag = Some((cid, chosen));
+                }
+                if n > 0 {
+                    let cur = self.tag_input_cursor;
+                    egui::ScrollArea::vertical().max_height(80.0).id_salt("tag_suggest_conn").show(ui, |ui| {
+                        for (i, fname) in suggestions.iter().enumerate() {
+                            if ui.selectable_label(cur == Some(i), fname.as_str()).clicked() {
+                                *do_add_tag = Some((cid, fname.clone()));
+                                self.edit_tag_input.clear();
+                                self.tag_input_cursor = None;
+                            }
+                        }
+                    });
                 }
             });
 
