@@ -8,11 +8,11 @@ pub(super) mod test_panel;
 #[cfg(test)] mod run_scenarios;
 
 #[cfg(test)]
-pub(super) fn temp_app() -> (super::App, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("timeline_test_{}", Uuid::new_v4()));
+pub(super) fn temp_app() -> (super::App, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("timeline_test_{}", uuid::Uuid::new_v4()));
     let app = super::App::open(dir.clone());
     (app, dir)
 }
 
 #[cfg(test)]
-pub(super) fn cleanup(dir: PathBuf) { std::fs::remove_dir_all(dir).ok(); }
+pub(super) fn cleanup(dir: std::path::PathBuf) { std::fs::remove_dir_all(dir).ok(); }

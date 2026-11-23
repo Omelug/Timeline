@@ -149,4 +149,51 @@ mod tests {
         assert!(s.contains("A::C"));
         assert!(s.contains(' '));
     }
+
+    // ── connection_visible ────────────────────────────────────────────────────
+
+    fn conn(name: &str, tags: HashSet<Uuid>) -> ConnectionDoc {
+        ConnectionDoc {
+            info: InfoPart { id: Uuid::new_v4(), name: name.to_string(), tags, description: String::new() },
+            connection_type: Uuid::new_v4(),
+            events: HashSet::new(),
+        }
+    }
+
+    fn cf(name_query: &str) -> FilterState {
+        FilterState { name_query: name_query.to_string(), show_connections: true, show_events: true, ..Default::default() }
+    }
+
+    #[test]
+    fn connection_hidden_when_show_connections_false() {
+        let c = conn("link", HashSet::new());
+        let f = FilterState { show_connections: false, show_events: true, ..Default::default() };
+        assert!(!connection_visible(&c, &[], &f));
+    }
+
+    #[test]
+    fn connection_name_filter_works() {
+        let c = conn("Battle link", HashSet::new());
+        assert!(connection_visible(&c, &[], &cf("Battle")));
+        assert!(connection_visible(&c, &[], &cf("(?i)battle")));
+        assert!(!connection_visible(&c, &[], &cf("Treaty")));
+    }
+
+    #[test]
+    fn connection_tag_filter_matches() {
+        let (_, b, _, tags) = abc();
+        let c = conn("x", HashSet::from([b]));
+        assert!(connection_visible(&c, &tags, &FilterState {
+            tag_query: "A::B".to_string(), show_connections: true, show_events: true, ..Default::default()
+        }));
+        assert!(!connection_visible(&c, &tags, &FilterState {
+            tag_query: "A::C".to_string(), show_connections: true, show_events: true, ..Default::default()
+        }));
+    }
+
+    #[test]
+    fn connection_empty_query_always_visible() {
+        let c = conn("anything", HashSet::new());
+        assert!(connection_visible(&c, &[], &FilterState { show_connections: true, show_events: true, ..Default::default() }));
+    }
 }
