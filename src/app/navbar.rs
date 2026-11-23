@@ -109,7 +109,7 @@ impl App {
             ui.strong("Sources");
             let all_shown = self.filter.source_ids.is_empty() && !self.all_sources_unchecked;
             let mut toggle: Option<(Uuid, bool)> = None;
-            ScrollArea::vertical().max_height(150.0).id_salt("sources_scroll").show(ui, |ui| {
+            ScrollArea::vertical().max_height(150.0).id_salt("sources_scroll").auto_shrink([false, false]).show(ui, |ui| {
                 for (sid, sname) in &sources {
                     let mut shown = all_shown || self.filter.source_ids.contains(sid);
                     ui.horizontal(|ui| {
@@ -167,6 +167,7 @@ impl App {
             ScrollArea::vertical()
                 .max_height(half - 24.0)
                 .id_salt("events_scroll")
+                .auto_shrink([false, false])
                 .show_rows(ui, row_h, all_events.len(), |ui, range| {
                     for idx in range {
                         let (id, name, is_unplaced, is_conflict, bg, tc) = &all_events[idx];
@@ -243,6 +244,7 @@ impl App {
             ScrollArea::vertical()
                 .max_height(half2 - 24.0)
                 .id_salt("conns_scroll")
+                .auto_shrink([false, false])
                 .show_rows(ui, row_h, all_conns.len(), |ui, range| {
                     for idx in range {
                         let (id, name, is_sparse) = &all_conns[idx];

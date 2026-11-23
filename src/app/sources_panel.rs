@@ -24,7 +24,7 @@ impl App {
         }
 
         CentralPanel::default().show(ctx, |ui| {
-            ScrollArea::vertical().show(ui, |ui| {
+            ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.strong("Sources");
                     if ui.small_button("+").clicked() {
