@@ -4,6 +4,7 @@ mod filter;
 pub mod keybinds;
 mod model;
 mod plugins;
+mod profiler;
 mod sort;
 
 // Re-exported from src/plugins/ — keeps all existing crate::plugin / crate::proxy / crate::workers paths working.

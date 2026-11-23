@@ -42,6 +42,8 @@ impl App {
             self.conn_ev_cursor = None;
             self.event_source_search.clear();
             self.ev_src_cursor = None;
+            self.desc_search.clear();
+            self.desc_search_open = false;
         }
         let mut do_create_event = false;
         let mut do_create_conn = false;
@@ -85,6 +87,7 @@ impl App {
 
         SidePanel::right("right_panel").default_width(320.0).show(ctx, |ui| {
             ScrollArea::vertical().show(ui, |ui| {
+                ui.set_max_width(self.right_panel_width);
                 if self.add_event.is_some() {
                     ui.heading("Add Event");
                     ui.separator();
@@ -713,6 +716,53 @@ impl App {
     }
 
     fn show_markdown_with_links(&mut self, ui: &mut egui::Ui, desc: &str) {
+        // Toggle search bar with Ctrl+F
+        if ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::F)) {
+            self.desc_search_open = !self.desc_search_open;
+            if !self.desc_search_open { self.desc_search.clear(); }
+        }
+
+        if self.desc_search_open {
+            ui.horizontal(|ui| {
+                let te = ui.add(egui::TextEdit::singleline(&mut self.desc_search)
+                    .hint_text("search…").desired_width(160.0));
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    self.desc_search_open = false;
+                    self.desc_search.clear();
+                }
+                // request focus when first opened
+                if te.gained_focus() || (self.desc_search.is_empty() && !te.has_focus()) {
+                    te.request_focus();
+                }
+                if !self.desc_search.is_empty() {
+                    let q = self.desc_search.to_lowercase();
+                    let count = desc.to_lowercase().matches(q.as_str()).count();
+                    if count == 0 {
+                        ui.colored_label(egui::Color32::RED, "no match");
+                    } else {
+                        ui.label(format!("{count} match{}", if count == 1 { "" } else { "es" }));
+                    }
+                }
+            });
+            if !self.desc_search.is_empty() {
+                let q = self.desc_search.to_lowercase();
+                let snippets: Vec<&str> = desc.lines()
+                    .filter(|l| l.to_lowercase().contains(q.as_str()))
+                    .collect();
+                if !snippets.is_empty() {
+                    egui::ScrollArea::vertical().max_height(120.0).id_salt("desc_search_results").show(ui, |ui| {
+                        ui.scope(|ui| {
+                            ui.set_max_width(self.right_panel_width - 24.0);
+                            for line in snippets {
+                                ui.label(egui::RichText::new(line).small().weak());
+                            }
+                        });
+                    });
+                }
+            }
+            ui.separator();
+        }
+
         let re = link_regex();
         // Render event:// and tag:// links as clickable buttons
         let mut nav_event: Option<String> = None;
@@ -732,7 +782,11 @@ impl App {
         }
         // Strip special links from markdown so they don't open the OS browser
         let safe = re.replace_all(desc, "$1").to_string();
-        CommonMarkViewer::new().show(ui, &mut self.md_cache, &safe);
+        // Constrain width so markdown tables can't force the panel wider than user set it
+        ui.scope(|ui| {
+            ui.set_max_width(self.right_panel_width - 24.0);
+            CommonMarkViewer::new().show(ui, &mut self.md_cache, &safe);
+        });
 
         if let Some(name) = nav_event {
             if let Some(ev) = self.events.iter().find(|e| e.info.name == name) {

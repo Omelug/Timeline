@@ -14,6 +14,7 @@ use crate::{
     keybinds::KeybindsConfig,
     model::*,
     plugin::{ImportData, ImportQueue},
+    profiler::Profiler,
     sort::sort_events,
     workers::WorkerRegistry,
 };
@@ -242,6 +243,7 @@ pub struct App {
     pub(super) edit_tag_input: String,
     pub(super) tag_query_draft: String,
     pub(super) tag_query_dirty_since: Option<std::time::Instant>,
+    pub(super) view_save_dirty_since: Option<std::time::Instant>,
     pub(super) conn_type_edit_id: Option<Uuid>,
     pub(super) conn_type_edit_name: String,
     pub(super) conn_type_edit_color: [u8; 3],
@@ -277,6 +279,9 @@ pub struct App {
     pub(super) proxy_cache_stats: std::collections::HashMap<String, crate::proxy::SourceStats>,
     pub(super) app_settings: AppSettings,
     pub(super) right_panel_width: f32,
+    pub(super) desc_search_open: bool,
+    pub(super) desc_search: String,
+    pub(super) profiler: Profiler,
 
     pub(super) scroll_to_event: Option<Uuid>,
 
@@ -336,6 +341,10 @@ impl App {
         let app_settings = Self::load_app_settings(&path);
         let workers = WorkerRegistry::default();
         let import_queue: ImportQueue = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let profiler_path = std::env::var_os("TIMELINE_DEBUG_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| path.join(".claude/debug"))
+            .join("profiler/profile_latest.json");
 
         let mut app = Self {
             db,
@@ -386,6 +395,7 @@ impl App {
             edit_tag_input: String::new(),
             tag_query_draft: String::new(),
             tag_query_dirty_since: None,
+            view_save_dirty_since: None,
             conn_type_edit_id: None,
             conn_type_edit_name: String::new(),
             conn_type_edit_color: [100, 180, 255],
@@ -415,6 +425,9 @@ impl App {
             proxy_cache_stats: std::collections::HashMap::new(),
             app_settings,
             right_panel_width: 320.0,
+            desc_search_open: false,
+            desc_search: String::new(),
+            profiler: Profiler::new(profiler_path),
             scroll_to_event: None,
             data_version: 0,
             timeline_cache_ids: Vec::new(),
@@ -1131,41 +1144,62 @@ impl eframe::App for App {
             }
         }
 
-        // Auto-save filter to active view when it changes
+        // Auto-save filter to active view — debounced 1s to avoid DB writes on every keystroke/click
         if self.filter != self.prev_filter {
-            if let Some(vid) = self.active_view_id {
-                let filter = self.filter.clone();
-                let docs = SavedViewDoc::all(&self.db).query().unwrap_or_default();
-                for mut doc in docs {
-                    if doc.contents.id == vid {
-                        doc.contents.filter = filter.clone();
-                        doc.update(&self.db).ok();
-                        break;
-                    }
-                }
-                // Keep in-memory list in sync so switching views loads current data
-                if let Some(v) = self.saved_views.iter_mut().find(|v| v.id == vid) {
-                    v.filter = filter;
-                }
-            }
+            self.view_save_dirty_since.get_or_insert_with(std::time::Instant::now);
             self.prev_filter = self.filter.clone();
         }
+        if let Some(since) = self.view_save_dirty_since {
+            if since.elapsed() >= std::time::Duration::from_secs(1) {
+                self.view_save_dirty_since = None;
+                if let Some(vid) = self.active_view_id {
+                    let filter = self.filter.clone();
+                    let docs = SavedViewDoc::all(&self.db).query().unwrap_or_default();
+                    for mut doc in docs {
+                        if doc.contents.id == vid {
+                            doc.contents.filter = filter.clone();
+                            doc.update(&self.db).ok();
+                            break;
+                        }
+                    }
+                    if let Some(v) = self.saved_views.iter_mut().find(|v| v.id == vid) {
+                        v.filter = filter;
+                    }
+                }
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            }
+        }
 
+        let t = std::time::Instant::now();
         self.top_bar(ctx);
+        self.profiler.record("top_bar", t.elapsed());
+
         if self.show_test_panel { self.test_panel(ctx); }
         if self.show_settings   { self.settings_window(ctx); }
+
         match self.active_tab {
             Tab::File => {
+                let t = std::time::Instant::now();
                 self.navbar(ctx);
+                self.profiler.record("navbar", t.elapsed());
+
+                let t = std::time::Instant::now();
                 self.right_panel(ctx);
+                self.profiler.record("right_panel", t.elapsed());
+
+                let t = std::time::Instant::now();
                 self.timeline_panel(ctx);
+                self.profiler.record("timeline_panel", t.elapsed());
             }
-            Tab::Tags => self.tags_panel(ctx),
-            Tab::Connections => self.connections_panel(ctx),
-            Tab::Sources => self.sources_panel(ctx),
-            Tab::Plugins => self.plugins_panel(ctx),
-            Tab::Workers => self.workers_panel(ctx),
+            Tab::Tags => { let t = std::time::Instant::now(); self.tags_panel(ctx); self.profiler.record("tags_panel", t.elapsed()); }
+            Tab::Connections => { let t = std::time::Instant::now(); self.connections_panel(ctx); self.profiler.record("connections_panel", t.elapsed()); }
+            Tab::Sources => { let t = std::time::Instant::now(); self.sources_panel(ctx); self.profiler.record("sources_panel", t.elapsed()); }
+            Tab::Plugins => { let t = std::time::Instant::now(); self.plugins_panel(ctx); self.profiler.record("plugins_panel", t.elapsed()); }
+            Tab::Workers => { let t = std::time::Instant::now(); self.workers_panel(ctx); self.profiler.record("workers_panel", t.elapsed()); }
         }
+
+        self.profiler.maybe_dump();
     }
 }
 
@@ -1195,10 +1229,10 @@ pub(super) fn fmt_time(t: &chrono::DateTime<chrono::Utc>) -> String {
 }
 
 pub(super) const LANE_COLORS: &[Color32] = &[
-    Color32::from_rgb(100, 180, 255),
-    Color32::from_rgb(255, 150, 100),
-    Color32::from_rgb(120, 220, 120),
-    Color32::from_rgb(200, 150, 255),
-    Color32::from_rgb(255, 220,  80),
-    Color32::from_rgb( 80, 200, 200),
+    Color32::from_rgb( 80, 140, 200),
+    Color32::from_rgb(200, 115,  80),
+    Color32::from_rgb( 90, 160,  90),
+    Color32::from_rgb(160, 115, 195),
+    Color32::from_rgb(190, 165,  65),
+    Color32::from_rgb( 65, 155, 155),
 ];

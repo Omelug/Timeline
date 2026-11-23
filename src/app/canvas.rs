@@ -134,6 +134,28 @@ impl App {
         let src_color_map: HashMap<Uuid, Color32> = visible_sources.iter().enumerate()
             .map(|(i, s)| (s.id, LANE_COLORS[i % LANE_COLORS.len()]))
             .collect();
+
+        // Which sources / connection are highlighted by the current selection
+        let sel_src_ids: Option<HashSet<Uuid>> = match self.selected {
+            Some(Selected::Event(id)) => event_by_id.get(&id)
+                .map(|e| e.sources.iter().copied().collect()),
+            _ => None,
+        };
+        let sel_conn_id: Option<Uuid> = match self.selected {
+            Some(Selected::Connection(id)) => Some(id),
+            _ => None,
+        };
+        let has_sel = sel_src_ids.is_some() || sel_conn_id.is_some();
+        // helper: dim multiplier for a source lane
+        let src_dim = |sid: Uuid| -> f32 {
+            if !has_sel { return 1.0; }
+            if sel_src_ids.as_ref().is_some_and(|ids| ids.contains(&sid)) { 1.0 } else { 0.3 }
+        };
+        // selected event has no sources → it's orphan → keep orphan lane bright
+        let orphan_dim: f32 = if has_sel && sel_src_ids.as_ref().is_some_and(|ids| !ids.is_empty()) {
+            0.3
+        } else { 1.0 };
+
         let conn_by_id: HashMap<Uuid, &ConnectionDoc> =
             self.connections.iter().map(|c| (c.info.id, c)).collect();
         let visible_conns: Vec<&ConnectionDoc> = self.timeline_cache_conn_ids.iter()
@@ -209,14 +231,12 @@ impl App {
             // ── Source lane lines ─────────────────────────────────────────────
             for src in &visible_sources {
                 let col   = match src_lane_map.get(&src.id) { Some(&c) => c, None => continue };
-                let color = src_color_map[&src.id];
+                let color = src_color_map[&src.id].linear_multiply(src_dim(src.id));
                 let rows  = match src_rows.get(&src.id) { Some(r) => r, None => continue };
-                // Segment line connecting consecutive nodes
                 for w in rows.windows(2) {
                     painter.line_segment([pt(col, w[0]), pt(col, w[1])],
                         egui::Stroke::new(2.0, color));
                 }
-                // Backbone span line (faint)
                 if rows.len() >= 2 {
                     painter.line_segment(
                         [pt(col, *rows.first().unwrap()), pt(col, *rows.last().unwrap())],
@@ -230,7 +250,7 @@ impl App {
                 painter.line_segment(
                     [pt(orphan_col, *orphan_rows.first().unwrap()),
                      pt(orphan_col, *orphan_rows.last().unwrap())],
-                    egui::Stroke::new(1.5, Color32::from_gray(80)),
+                    egui::Stroke::new(1.5, Color32::from_gray(80).linear_multiply(orphan_dim)),
                 );
             }
 
@@ -260,10 +280,14 @@ impl App {
             // ── Connection lanes ──────────────────────────────────────────────
             for (li, conn) in visible_conns.iter().enumerate() {
                 let cs = match conn_col_map.get(&conn.info.id) { Some(&c) => c, None => continue };
+                let conn_dim = if has_sel {
+                    if sel_conn_id == Some(conn.info.id) { 1.0 } else { 0.3 }
+                } else { 1.0 };
                 let ct_color = self.conn_types.iter()
                     .find(|ct| ct.id == conn.connection_type)
                     .map(|ct| Color32::from_rgb(ct.color[0], ct.color[1], ct.color[2]))
-                    .unwrap_or(LANE_COLORS[li % LANE_COLORS.len()]);
+                    .unwrap_or(LANE_COLORS[li % LANE_COLORS.len()])
+                    .linear_multiply(conn_dim);
 
                 draw_slot_label(&painter, horiz, origin, header, pad, slot_gap, node_r,
                     cs, conn.info.name.clone(), ct_color);
@@ -332,14 +356,29 @@ impl App {
                 ev_src_cols.sort_unstable_by_key(|(_, c)| *c);
                 ev_src_cols.dedup_by_key(|(_, c)| *c);
 
+                // Per-event lane dim: bright if any of the event's sources is selected
+                let lane_dim = if !has_sel {
+                    1.0
+                } else if sel_conn_id.is_some() {
+                    // connection selected → dim all events
+                    0.3
+                } else if ev_src_cols.is_empty() {
+                    // orphan event
+                    orphan_dim
+                } else {
+                    if ev_src_cols.iter().any(|(sid, _)| sel_src_ids.as_ref().is_some_and(|ids| ids.contains(sid))) {
+                        1.0
+                    } else { 0.3 }
+                };
+
                 let (primary_col, primary_color) = if let Some(&(sid, col)) = ev_src_cols.first() {
-                    let base = src_color_map[&sid];
+                    let base = src_color_map[&sid].linear_multiply(lane_dim);
                     let is_dim = ev.is_unplaced() && ev.time.is_none() && !is_conflict;
                     (col, if is_dim { base.linear_multiply(0.4) } else { base })
                 } else {
                     let is_dim = ev.is_unplaced() && ev.time.is_none() && !is_conflict;
                     let c = if is_dim { Color32::from_gray(60) } else { Color32::from_gray(160) };
-                    (orphan_col, c)
+                    (orphan_col, c.linear_multiply(lane_dim))
                 };
 
                 let is_dim = ev.is_unplaced() && ev.time.is_none() && !is_conflict;
@@ -359,9 +398,9 @@ impl App {
                     let p_first = pt(ev_src_cols.first().unwrap().1, row);
                     let p_last  = pt(ev_src_cols.last().unwrap().1, row);
                     painter.line_segment([p_first, p_last],
-                        egui::Stroke::new(2.0, Color32::from_gray(180)));
+                        egui::Stroke::new(2.0, Color32::from_gray(180).linear_multiply(lane_dim)));
                     for &(sid, col) in ev_src_cols.iter().skip(1) {
-                        let base = src_color_map[&sid];
+                        let base = src_color_map[&sid].linear_multiply(lane_dim);
                         let c = if is_dim { base.linear_multiply(0.4) } else { base };
                         painter.circle_filled(pt(col, row), node_r * 0.65, c);
                     }
