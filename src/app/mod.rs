@@ -264,6 +264,7 @@ pub struct App {
     pub(super) prev_filter: FilterState,
 
     pub(super) show_test_panel: bool,
+    pub(super) show_profiler: bool,
     pub(super) test_runner: Option<TestRunner>,
 
     pub(super) keybinds: KeybindsConfig,
@@ -413,6 +414,7 @@ impl App {
             active_view_id: None,
             prev_filter: FilterState::show_all(),
             show_test_panel: false,
+            show_profiler: false,
             test_runner: None,
             keybinds,
             show_settings: false,
@@ -1096,6 +1098,7 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.profiler.begin_frame();
         // Poll worker status updates and drain import queue every frame
         self.workers.poll();
         crate::proxy::save_if_dirty(&self.project_path);
@@ -1117,12 +1120,13 @@ impl eframe::App for App {
         }
 
         let no_focus = !ctx.memory(|m| m.focused().is_some());
-        let (do_undo, do_redo, do_test_panel, do_select_all, do_delete_multi) = ctx.input(|i| (
+        let (do_undo, do_redo, do_test_panel, do_select_all, do_delete_multi, do_profiler) = ctx.input(|i| (
             self.keybinds.undo.matches(i),
             self.keybinds.redo.matches(i),
             self.keybinds.test_panel.matches(i),
             no_focus && i.modifiers.ctrl && i.key_pressed(egui::Key::A),
             no_focus && !self.extra_selected.is_empty() && self.keybinds.delete.matches(i),
+            i.key_pressed(egui::Key::F12),
         ));
         if do_undo { self.undo(); }
         if do_redo { self.redo(); }
@@ -1132,6 +1136,7 @@ impl eframe::App for App {
             if self.show_test_panel { self.close_test_panel(); }
             else { self.show_test_panel = true; }
         }
+        if do_profiler { self.show_profiler = !self.show_profiler; }
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(
             format!("Timeline — {}", self.project_path.display())
         ));
@@ -1179,6 +1184,7 @@ impl eframe::App for App {
 
         if self.show_test_panel { self.test_panel(ctx); }
         if self.show_settings   { self.settings_window(ctx); }
+        if self.show_profiler   { self.profiler_window(ctx); }
 
         match self.active_tab {
             Tab::File => {
@@ -1201,7 +1207,48 @@ impl eframe::App for App {
             Tab::Workers => { let t = std::time::Instant::now(); self.workers_panel(ctx); self.profiler.record("workers_panel", t.elapsed()); }
         }
 
+        self.profiler.end_frame();
         self.profiler.maybe_dump();
+    }
+}
+
+// ── Profiler window ───────────────────────────────────────────────────────────
+
+impl App {
+    pub(super) fn profiler_window(&mut self, ctx: &egui::Context) {
+        let fps = self.profiler.fps();
+        let frames = self.profiler.total_frames();
+        let stats = self.profiler.stats();
+        let mut open = self.show_profiler;
+        egui::Window::new("Profiler")
+            .open(&mut open)
+            .resizable(false)
+            .default_width(260.0)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(format!("{fps:.0} fps")).strong());
+                    ui.label(format!("  {frames} frames"));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.small("F12 to close");
+                    });
+                });
+                ui.separator();
+                egui::Grid::new("prof_grid").striped(true).min_col_width(130.0).show(ui, |ui| {
+                    ui.label(egui::RichText::new("section").weak().small());
+                    ui.label(egui::RichText::new("avg ms").weak().small());
+                    ui.label(egui::RichText::new("max ms").weak().small());
+                    ui.end_row();
+                    for (name, avg, max) in &stats {
+                        let hot = *avg > 5.0;
+                        let color = if hot { egui::Color32::from_rgb(220, 100, 60) } else { egui::Color32::WHITE };
+                        ui.label(egui::RichText::new(*name).monospace().small());
+                        ui.label(egui::RichText::new(format!("{avg:.2}")).small().color(color));
+                        ui.label(egui::RichText::new(format!("{max:.2}")).small().weak());
+                        ui.end_row();
+                    }
+                });
+            });
+        self.show_profiler = open;
     }
 }
 

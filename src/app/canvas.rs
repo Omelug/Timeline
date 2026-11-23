@@ -23,10 +23,14 @@ impl App {
         if self.data_version != self.timeline_cache_version
             || self.filter != self.timeline_cache_filter
         {
+            let t = std::time::Instant::now();
             self.rebuild_timeline_cache();
+            self.profiler.record("timeline.rebuild_cache", t.elapsed());
         }
 
+        let t = std::time::Instant::now();
         self.draw_timeline(ui, horiz);
+        self.profiler.record("timeline.draw", t.elapsed());
     }
 
     fn rebuild_timeline_cache(&mut self) {
