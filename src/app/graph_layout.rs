@@ -81,3 +81,72 @@ pub fn assign_cols(
 
     ColAssignment { src_cols, conn_cols, orphan_col, total_cols }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    fn src(id: Uuid, rows: &[usize]) -> (Uuid, Vec<usize>) { (id, rows.to_vec()) }
+
+    #[test]
+    fn single_source_gets_col_zero() {
+        let id = Uuid::new_v4();
+        let a = assign_cols(&[src(id, &[0, 1, 2])], &[], &[]);
+        assert_eq!(a.src_cols[&id], 0);
+        assert_eq!(a.total_cols, 1);
+    }
+
+    #[test]
+    fn two_overlapping_sources_get_different_cols() {
+        let a = Uuid::new_v4(); let b = Uuid::new_v4();
+        let r = assign_cols(&[src(a, &[0, 1, 2]), src(b, &[1, 2, 3])], &[], &[]);
+        assert_ne!(r.src_cols[&a], r.src_cols[&b]);
+        assert_eq!(r.total_cols, 2);
+    }
+
+    #[test]
+    fn non_overlapping_sources_reuse_column() {
+        // a ends at row 2, b starts at row 3 → b can reuse column 0
+        let a = Uuid::new_v4(); let b = Uuid::new_v4();
+        let r = assign_cols(&[src(a, &[0, 1, 2]), src(b, &[3, 4, 5])], &[], &[]);
+        assert_eq!(r.src_cols[&a], r.src_cols[&b], "non-overlapping lanes should share a column");
+        assert_eq!(r.total_cols, 1);
+    }
+
+    #[test]
+    fn orphan_rows_get_a_column() {
+        let r = assign_cols(&[], &[0, 1, 2], &[]);
+        assert!(r.orphan_col.is_some());
+        assert_eq!(r.total_cols, 1);
+    }
+
+    #[test]
+    fn conn_rows_get_assigned_after_sources() {
+        let s = Uuid::new_v4(); let c = Uuid::new_v4();
+        // source rows 0–2, connection rows 0–2 → both need col 0 is taken, conn gets col 1
+        let r = assign_cols(&[src(s, &[0, 1, 2])], &[], &[(c, vec![0, 1, 2])]);
+        assert_ne!(r.src_cols[&s], r.conn_cols[&c]);
+        assert_eq!(r.total_cols, 2);
+    }
+
+    #[test]
+    fn empty_input_gives_one_col() {
+        let r = assign_cols(&[], &[], &[]);
+        assert_eq!(r.total_cols, 1);
+        assert!(r.orphan_col.is_none());
+    }
+
+    #[test]
+    fn three_lanes_packed_into_two_cols() {
+        // a: rows 0–1, b: rows 2–3, c: rows 0–1
+        // a and c overlap → different cols; b doesn't overlap a → reuses col 0 or 1
+        let a = Uuid::new_v4(); let b = Uuid::new_v4(); let c = Uuid::new_v4();
+        let r = assign_cols(
+            &[src(a, &[0, 1]), src(b, &[2, 3]), src(c, &[0, 1])],
+            &[], &[],
+        );
+        assert_ne!(r.src_cols[&a], r.src_cols[&c]);
+        assert!(r.total_cols <= 2, "should pack into at most 2 cols, got {}", r.total_cols);
+    }
+}

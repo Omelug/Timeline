@@ -1,0 +1,6 @@
+windmill
+https://github.com/windmill-labs/windmill
+
+n8n
+- not very well testable?
+- https://n8nplaybook.com/post/2025/06/how-to-test-n8n-subworkflows/
