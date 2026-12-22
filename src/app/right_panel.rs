@@ -59,37 +59,34 @@ impl App {
         let mut do_add_source_to_event: Option<(Uuid, Uuid)> = None;
         let mut do_delete_multi = false;
 
-        // Prevent markdown tables from auto-expanding the panel.
-        // If PanelState grew wider than our stored user width and the resize handle
-        // is not being dragged, it was content-driven — reset to stored width.
+        // Keep the right panel's width driven only by the user's resize drag.
+        // Content (markdown tables, long labels, short/empty editors) must never
+        // be able to grow or shrink the panel. When not dragging, force the
+        // persisted PanelState back to the stored width before SidePanel reads it.
         let panel_id = egui::Id::new("right_panel");
         let resize_id = panel_id.with("__resize");
-        let is_resizing = ctx.is_being_dragged(resize_id);
+        let was_dragged = ctx.read_response(resize_id).is_some_and(|r| r.dragged());
+        let is_resizing = ctx.is_being_dragged(resize_id) || was_dragged;
         if !is_resizing {
-            if let Some(state) = egui::containers::panel::PanelState::load(ctx, panel_id) {
-                let w = state.rect.width();
-                if w > self.right_panel_width + 0.5 {
-                    // content expanded panel — write back user width
-                    ctx.data_mut(|d| {
-                        let mut s = state;
-                        s.rect.min.x = s.rect.max.x - self.right_panel_width;
-                        d.insert_persisted(panel_id, s);
-                    });
-                } else if w < self.right_panel_width - 0.5 {
-                    // user dragged it smaller — follow
-                    self.right_panel_width = w;
+            if let Some(mut state) = egui::containers::panel::PanelState::load(ctx, panel_id) {
+                if (state.rect.width() - self.right_panel_width).abs() > 0.5 {
+                    state.rect.min.x = state.rect.max.x - self.right_panel_width;
+                    ctx.data_mut(|d| d.insert_persisted(panel_id, state));
                 }
-            }
-        } else {
-            // user is dragging — update our stored width to match
-            if let Some(state) = egui::containers::panel::PanelState::load(ctx, panel_id) {
-                self.right_panel_width = state.rect.width();
             }
         }
 
-        SidePanel::right("right_panel").default_width(320.0).show(ctx, |ui| {
-            ScrollArea::vertical().show(ui, |ui| {
-                ui.set_max_width(self.right_panel_width);
+        let panel_response = SidePanel::right("right_panel")
+            .default_width(self.right_panel_width)
+            .show(ctx, |ui| {
+            // Horizontal scrolling must be enabled even though the panel itself
+            // never scrolls sideways: with only vertical scrolling egui's
+            // ScrollArea expands to fit overflowing content (e.g. markdown
+            // tables), which then expands the whole SidePanel and its persisted
+            // width. With both axes enabled, `auto_shrink([false, true])`
+            // keeps the width fixed and clips/scrolls wide content instead.
+            ScrollArea::both().auto_shrink([false, true]).show(ui, |ui| {
+                ui.set_max_width(ui.available_width());
                 if self.add_event.is_some() {
                     ui.heading("Add Event");
                     ui.separator();
@@ -211,7 +208,7 @@ impl App {
                                 name: std::mem::take(&mut self.new_view_name),
                                 filter: self.filter.clone(),
                             };
-                            view.push_into(&self.db).ok();
+                            self.store.save_saved_view(&view);
                             self.reload();
                         }
                     });
@@ -228,13 +225,7 @@ impl App {
                                 }
                             }
                             if ui.small_button("🗑").clicked() {
-                                let docs = SavedViewDoc::all(&self.db).query().unwrap_or_default();
-                                for doc in docs {
-                                    if doc.contents.id == view.id {
-                                        doc.delete(&self.db).ok();
-                                        break;
-                                    }
-                                }
+                                self.store.delete_saved_view(view.id);
                                 if self.active_view_id == Some(view.id) {
                                     self.active_view_id = None;
                                 }
@@ -279,6 +270,9 @@ impl App {
                 }
             });
         });
+        if is_resizing {
+            self.right_panel_width = panel_response.response.rect.width();
+        }
 
         // ── Apply deferred actions ─────────────────────────────────────────
         if do_create_event {
@@ -788,9 +782,10 @@ impl App {
                     .filter(|l| l.to_lowercase().contains(q.as_str()))
                     .collect();
                 if !snippets.is_empty() {
+                    let avail_w = ui.available_width().max(0.0);
                     egui::ScrollArea::vertical().max_height(120.0).id_salt("desc_search_results").show(ui, |ui| {
                         ui.scope(|ui| {
-                            ui.set_max_width(self.right_panel_width - 24.0);
+                            ui.set_max_width(avail_w);
                             for line in snippets {
                                 ui.label(egui::RichText::new(line).small().weak());
                             }
@@ -821,14 +816,16 @@ impl App {
         // Strip special links from markdown so they don't open the OS browser
         let safe = re.replace_all(desc, "$1").to_string();
         // Constrain width so markdown tables can't force the panel wider than user set it
+        let avail_w = ui.available_width().max(0.0);
         ui.scope(|ui| {
-            ui.set_max_width(self.right_panel_width - 24.0);
+            ui.set_max_width(avail_w);
             CommonMarkViewer::new().show(ui, &mut self.md_cache, &safe);
         });
 
         if let Some(name) = nav_event {
             if let Some(ev) = self.events.iter().find(|e| e.info.name == name) {
                 self.selected = Some(Selected::Event(ev.info.id));
+                self.selected_source = None;
             }
         }
         if let Some(path) = nav_tag {

@@ -5,7 +5,11 @@ pub(super) mod test_panel;
 #[cfg(test)] mod connections;
 #[cfg(test)] mod ordering;
 #[cfg(test)] mod tags;
+#[cfg(test)] mod right_panel;
+#[cfg(test)] mod description_search;
+#[cfg(test)] mod sources;
 #[cfg(test)] mod run_scenarios;
+#[cfg(test)] mod web_snapshot;
 
 #[cfg(test)]
 pub(super) fn temp_app() -> (super::App, std::path::PathBuf) {

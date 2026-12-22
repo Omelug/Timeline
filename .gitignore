@@ -1,4 +1,5 @@
 /target
+/dist
 
 # Claude debug — profiler runtime data
 .claude/debug/profiler/

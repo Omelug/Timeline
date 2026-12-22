@@ -4,22 +4,29 @@ use uuid::Uuid;
 use crate::model::{ConnectionDoc, EventDoc, FilterState, TagDoc};
 
 /// Regex match, case-insensitive. Caches compiled regexes to avoid recompiling per event.
+/// Invalid regexes fall back to a literal (escaped) case-insensitive match.
 fn text_matches(text: &str, query: &str) -> bool {
     use std::cell::RefCell;
     if query.is_empty() { return true; }
     thread_local! {
-        static CACHE: RefCell<std::collections::HashMap<String, Option<regex::Regex>>> =
+        static CACHE: RefCell<std::collections::HashMap<String, regex::Regex>> =
             RefCell::new(std::collections::HashMap::new());
     }
     CACHE.with(|c| {
         let mut map = c.borrow_mut();
         if map.len() > 32 { map.clear(); }
-        let re = map.entry(query.to_string())
-            .or_insert_with(|| RegexBuilder::new(query).case_insensitive(true).build().ok());
-        match re {
-            Some(re) => re.is_match(text),
-            None => text.to_lowercase().contains(&query.to_lowercase()),
-        }
+        let re = map.entry(query.to_string()).or_insert_with(|| {
+            RegexBuilder::new(query)
+                .case_insensitive(true)
+                .build()
+                .unwrap_or_else(|_| {
+                    RegexBuilder::new(&regex::escape(query))
+                        .case_insensitive(true)
+                        .build()
+                        .expect("escaped literal is always a valid regex")
+                })
+        });
+        re.is_match(text)
     })
 }
 
@@ -138,6 +145,30 @@ mod tests {
         assert!(event_visible(&e, &[], &nf("(Battle|War)")));
         assert!(event_visible(&e, &[], &nf("^Battle")));
         assert!(!event_visible(&e, &[], &nf("^War")));
+    }
+
+    #[test]
+    fn invalid_regex_falls_back_to_literal_case_insensitive() {
+        let mut e = ev_with_tags(HashSet::new());
+        e.info.name = "a[b] battle".to_string();
+        let nf = |q: &str| FilterState {
+            name_query: q.to_string(), show_events: true, show_connections: true, ..Default::default()
+        };
+        assert!(event_visible(&e, &[], &nf("[")));
+        assert!(event_visible(&e, &[], &nf("A[B")));
+        assert!(!event_visible(&e, &[], &nf("[c")));
+    }
+
+    #[test]
+    fn description_regex_case_insensitive() {
+        let mut e = ev_with_tags(HashSet::new());
+        e.info.description = "Samsung Galaxy S24\nBattery: 5000 mAh".to_string();
+        let df = |q: &str| FilterState {
+            desc_query: q.to_string(), show_events: true, show_connections: true, ..Default::default()
+        };
+        assert!(event_visible(&e, &[], &df("galaxy")));
+        assert!(event_visible(&e, &[], &df(r"S\d{2}")));
+        assert!(!event_visible(&e, &[], &df("Pixel")));
     }
 
     #[test]

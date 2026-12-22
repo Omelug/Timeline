@@ -12,7 +12,7 @@ Desktop app for managing and visualizing event timelines. Built with [eframe/egu
 Enter the dev shell first — it sets up `LD_LIBRARY_PATH` for Wayland/X11/GL and makes `rustup` available:
 
 ```sh
-nix-shell
+nix develop
 cargo run
 ```
 
@@ -24,6 +24,27 @@ On first run the app creates a project folder at `/data/default` (or `~/timeline
 cargo build           # debug
 cargo build --release
 ```
+
+## Static web / GitHub Pages export
+
+Build a read-only WebAssembly site from a local project directory (the folder
+containing `timeline.bonsaidb`):
+
+```sh
+rustup target add wasm32-unknown-unknown   # already done in `nix develop`
+make github_page DATA=/path/to/project PUBLIC_URL=/Timeline/
+python3 -m http.server --directory dist
+```
+
+`PUBLIC_URL` must match the deployed subpath (for GitHub Pages project sites
+`/repo-name/`; override with `/` for a root/user site). The target builds the WASM
+bundle with Trunk, exports the project to `dist/data.json`, and adds `.nojekyll`.
+Publish `dist/` to GitHub Pages (for example `npx gh-pages -d dist`).
+
+The web build loads the snapshot into memory: viewing, filtering, editing and undo
+work in the browser, but changes are not persisted and plugins/workers are not
+available. The exported `data.json` is publicly accessible. See
+[.claude/docs/web-export.md](.claude/docs/web-export.md) for details.
 
 ## Tests
 
@@ -48,8 +69,9 @@ cargo fmt
 
 ## Documentation
 
-- [Architecture](doc/architecture.md) — module layout, data model, UI structure
-- [Plugin guide](doc/plugin-guide.md) — how to add a new import plugin
+- [Documentation index](.claude/docs/README.md) — architecture, data model, UI, plugins, testing
+- [Architecture](.claude/docs/architecture.md) — module layout, app loop, caches, project files
+- [Plugin guide](.claude/docs/plugins/README.md) — plugin API, workers, proxy pool, built-in plugins
 
 ## File tree
 

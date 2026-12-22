@@ -4,6 +4,7 @@ impl App {
     pub(super) fn top_bar(&mut self, ctx: &egui::Context) {
         TopBottomPanel::top("top").show(ctx, |ui| {
             ui.horizontal(|ui| {
+                #[cfg(not(target_arch = "wasm32"))]
                 if let Some(runner) = &self.test_runner {
                     let sname = tests::scenarios::ALL.get(runner.scenario_idx).map(|s| s.name).unwrap_or("?");
                     ui.strong(format!("[TEST] {sname}"));
@@ -12,6 +13,13 @@ impl App {
                         .and_then(|n| n.to_str()).unwrap_or("?");
                     ui.strong(format!("📁 {proj_name}"));
                 }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let proj_name = self.project_path.file_name()
+                        .and_then(|n| n.to_str()).unwrap_or("?");
+                    ui.strong(format!("📁 {proj_name}"));
+                }
+                #[cfg(not(target_arch = "wasm32"))]
                 if ui.button("Open Project…").clicked() {
                     let start = self.project_path.parent()
                         .map(PathBuf::from)
@@ -23,11 +31,17 @@ impl App {
                     }
                 }
                 ui.separator();
-                for (label, tab) in [
+                #[allow(unused_mut)]
+                let mut tabs: Vec<(&str, Tab)> = vec![
                     ("Timeline", Tab::File), ("Tags", Tab::Tags),
                     ("Connections", Tab::Connections), ("Sources", Tab::Sources),
-                    ("Plugins", Tab::Plugins), ("Workers", Tab::Workers),
-                ] {
+                ];
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    tabs.push(("Plugins", Tab::Plugins));
+                    tabs.push(("Workers", Tab::Workers));
+                }
+                for (label, tab) in tabs {
                     if ui.selectable_label(self.active_tab == tab, label).clicked() {
                         self.active_tab = tab;
                     }

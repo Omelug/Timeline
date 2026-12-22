@@ -1,7 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use bonsaidb::{core::schema::SerializedCollection, local::Database};
 use chrono::Timelike;
 use egui::{CentralPanel, Color32, FontId, ScrollArea, SidePanel, TopBottomPanel};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
@@ -9,31 +8,40 @@ use egui_extras::DatePickerButton;
 use uuid::Uuid;
 
 use crate::{
-    db,
     filter::{connection_visible, event_visible},
     keybinds::KeybindsConfig,
     model::*,
-    plugin::{ImportData, ImportQueue},
     profiler::Profiler,
+    snapshot::ProjectSnapshot,
     sort::sort_events,
+    store::{MemoryStore, Store},
+};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::{
+    db,
+    plugin::{ImportData, ImportQueue},
     workers::WorkerRegistry,
 };
 
 mod canvas;
-mod graph_layout;
 mod connections;
+mod graph_layout;
 mod navbar;
+#[cfg(not(target_arch = "wasm32"))]
+mod plugins_panel;
 mod right_panel;
 mod settings;
 mod sources_panel;
-mod plugins_panel;
 mod tags;
-mod top_bar;
-mod workers_panel;
+#[cfg(not(target_arch = "wasm32"))]
 mod tests;
+mod top_bar;
+#[cfg(not(target_arch = "wasm32"))]
+mod workers_panel;
 
 // ── Shared types ──────────────────────────────────────────────────────────────
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 pub(super) struct AppSettings {
     pub restart_workers_on_startup: bool,
@@ -46,7 +54,9 @@ pub(super) enum Tab {
     Tags,
     Connections,
     Sources,
+    #[cfg(not(target_arch = "wasm32"))]
     Plugins,
+    #[cfg(not(target_arch = "wasm32"))]
     Workers,
 }
 
@@ -67,6 +77,24 @@ pub(super) enum UndoOp {
 }
 
 pub(super) const MAX_UNDO: usize = 100;
+pub(super) const FILTER_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(400);
+
+#[derive(Clone, Copy)]
+pub(super) struct TimelineEdge {
+    pub from_col: usize,
+    pub from_row: usize,
+    pub to_col: usize,
+    pub to_row: usize,
+}
+
+pub(super) type TagCacheEntry = (
+    Uuid,
+    String,
+    Option<[u8; 3]>,
+    Option<[u8; 3]>,
+    usize,
+    usize,
+);
 
 // Shared Ctrl/Shift selection state for UUID-keyed panels (Tags, Connection Types).
 #[derive(Default)]
@@ -83,17 +111,24 @@ impl PanelSel {
         usize::from(self.primary.is_some()) + self.extra.len()
     }
     pub fn all_selected(&self) -> impl Iterator<Item = Uuid> + '_ {
-        self.primary.iter().copied().chain(self.extra.iter().copied())
+        self.primary
+            .iter()
+            .copied()
+            .chain(self.extra.iter().copied())
     }
     pub fn click(&mut self, id: Uuid, ctrl: bool, shift: bool, ordered: &[Uuid]) {
         if ctrl {
             if self.primary == Some(id) {
                 self.primary = self.extra.iter().next().cloned();
-                if let Some(p) = self.primary { self.extra.remove(&p); }
+                if let Some(p) = self.primary {
+                    self.extra.remove(&p);
+                }
             } else if self.extra.contains(&id) {
                 self.extra.remove(&id);
             } else {
-                if let Some(p) = self.primary { self.extra.insert(p); }
+                if let Some(p) = self.primary {
+                    self.extra.insert(p);
+                }
                 self.primary = Some(id);
             }
         } else if shift {
@@ -105,7 +140,9 @@ impl PanelSel {
                     self.extra.clear();
                     for i in lo..=hi {
                         let oid = ordered[i];
-                        if Some(oid) != self.primary { self.extra.insert(oid); }
+                        if Some(oid) != self.primary {
+                            self.extra.insert(oid);
+                        }
                     }
                 }
             } else {
@@ -173,10 +210,14 @@ pub(super) struct AddSource {
 
 impl Default for AddSource {
     fn default() -> Self {
-        Self { name: String::new(), source_id: String::new() }
+        Self {
+            name: String::new(),
+            source_id: String::new(),
+        }
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) struct TestRunner {
     pub scenario_idx: usize,
     pub step_idx: usize,
@@ -188,7 +229,7 @@ pub(super) struct TestRunner {
 // ── App ───────────────────────────────────────────────────────────────────────
 
 pub struct App {
-    pub(super) db: Database,
+    pub(super) store: Box<dyn Store>,
 
     pub(super) events: Vec<EventDoc>,
     pub(super) connections: Vec<ConnectionDoc>,
@@ -212,6 +253,7 @@ pub struct App {
     pub(super) selected_source: Option<Uuid>,
     pub(super) last_selected_source: Option<Uuid>,
     pub(super) edit_source_id: String,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) import_msg: String,
     pub(super) show_views: bool,
 
@@ -235,16 +277,21 @@ pub struct App {
     pub(super) add_conn_type_name: String,
     pub(super) add_conn_type_color: [u8; 3],
     pub(super) tag_panel_sel: PanelSel,
+    pub(super) scroll_to_tag: Option<Uuid>,
     pub(super) conn_type_panel_sel: PanelSel,
     pub(super) project_path: PathBuf,
 
     pub(super) active_tab: Tab,
     pub(super) tag_search: String,
+    pub(super) tag_view_tree: bool,
+    pub(super) tag_tree_collapsed: HashSet<Uuid>,
     pub(super) edit_tag_input: String,
     pub(super) tag_input_cursor: Option<usize>,
     pub(super) tag_query_draft: String,
-    pub(super) tag_query_dirty_since: Option<std::time::Instant>,
-    pub(super) view_save_dirty_since: Option<std::time::Instant>,
+    pub(super) tag_query_dirty_since: Option<web_time::Instant>,
+    pub(super) desc_query_draft: String,
+    pub(super) desc_query_dirty_since: Option<web_time::Instant>,
+    pub(super) view_save_dirty_since: Option<web_time::Instant>,
     pub(super) conn_type_edit_id: Option<Uuid>,
     pub(super) conn_type_edit_name: String,
     pub(super) conn_type_edit_color: [u8; 3],
@@ -263,22 +310,42 @@ pub struct App {
     pub(super) active_view_id: Option<Uuid>,
     pub(super) prev_filter: FilterState,
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) show_test_panel: bool,
     pub(super) show_profiler: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) test_runner: Option<TestRunner>,
 
     pub(super) keybinds: KeybindsConfig,
     pub(super) show_settings: bool,
     pub(super) settings_capturing: Option<String>,
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) plugin_settings: HashMap<String, String>, // persisted per-project
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) workers: WorkerRegistry,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) import_queue: ImportQueue,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) proxy_list_draft: Vec<crate::proxy::ProxyListSource>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) proxy_cache_version: u64,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) proxy_cache_enabled: bool,
-    pub(super) proxy_cache_entries: std::sync::Arc<Vec<(String, bool, Option<chrono::DateTime<chrono::Utc>>, i32, bool, bool)>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) proxy_cache_entries: std::sync::Arc<
+        Vec<(
+            String,
+            bool,
+            Option<chrono::DateTime<chrono::Utc>>,
+            i32,
+            bool,
+            bool,
+        )>,
+    >,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) proxy_cache_stats: std::collections::HashMap<String, crate::proxy::SourceStats>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) app_settings: AppSettings,
     pub(super) right_panel_width: f32,
     pub(super) desc_search_open: bool,
@@ -286,27 +353,38 @@ pub struct App {
     pub(super) profiler: Profiler,
 
     pub(super) scroll_to_event: Option<Uuid>,
+    pub(super) scroll_to_source: Option<Uuid>,
 
     // Canvas cache — rebuilt only when data or filter changes
     pub(super) data_version: u64,
     pub(super) timeline_cache_ids: Vec<Uuid>,
+    pub(super) timeline_cache_event_indices: Vec<usize>, // aligned with timeline_cache_ids → self.events index
     pub(super) timeline_cache_event_row: HashMap<Uuid, usize>,
     pub(super) timeline_cache_conn_ids: Vec<Uuid>,
-    pub(super) timeline_cache_src_lane_map: HashMap<Uuid, usize>,  // src_id → assigned column
-    pub(super) timeline_cache_conn_col_map: HashMap<Uuid, usize>,  // conn_id → assigned column
+    pub(super) timeline_cache_conn_indices: Vec<usize>, // aligned with timeline_cache_conn_ids → self.connections index
+    pub(super) timeline_cache_src_lane_map: HashMap<Uuid, usize>, // src_id → assigned column
+    pub(super) timeline_cache_conn_col_map: HashMap<Uuid, usize>, // conn_id → assigned column
     pub(super) timeline_cache_orphan_col: usize,
     pub(super) timeline_cache_orphan_rows: Vec<usize>,
     pub(super) timeline_cache_total_cols: usize,
     pub(super) timeline_cache_src_rows: HashMap<Uuid, Vec<usize>>,
     pub(super) timeline_cache_conn_rows: HashMap<Uuid, Vec<usize>>,
+    pub(super) timeline_cache_primary_cols: Vec<usize>, // aligned with timeline_cache_ids
+    pub(super) timeline_cache_edges: Vec<TimelineEdge>,
     pub(super) timeline_cache_version: u64,
     pub(super) timeline_cache_filter: FilterState,
 
     // Navbar cache — same invalidation, avoids per-frame sort + regex on descriptions
     pub(super) navbar_cache_version: u64,
     pub(super) navbar_cache_filter: FilterState,
-    pub(super) navbar_cache_events: Vec<(Uuid, String, bool, bool, Option<[u8; 3]>, Option<[u8; 3]>)>,
+    pub(super) navbar_cache_events:
+        Vec<(Uuid, String, bool, bool, Option<[u8; 3]>, Option<[u8; 3]>)>,
     pub(super) navbar_cache_conns: Vec<(Uuid, String, bool)>,
+
+    // Tags panel cache — avoids per-frame clone/sort/count on every tag panel frame
+    pub(super) tags_cache_version: u64,
+    // (id, full_name, bg, text_color, event_count, conn_count)
+    pub(super) tags_cache: Vec<TagCacheEntry>,
 }
 
 // Free function so canvas.rs can call with explicit field refs (avoids &mut self conflict
@@ -322,35 +400,27 @@ pub(super) fn toggle_multi(
     } else if *selected == Some(s.clone()) {
         let next = extra.iter().next().cloned();
         *selected = next.clone();
-        if let Some(n) = next { extra.remove(&n); }
+        if let Some(n) = next {
+            extra.remove(&n);
+        }
     } else {
-        if let Some(cur) = selected.take() { extra.insert(cur); }
+        if let Some(cur) = selected.take() {
+            extra.insert(cur);
+        }
         extra.insert(s);
     }
 }
 
 impl App {
-    /// Open (or create) a project at `path` without needing an egui context.
-    /// Used both by `new()` and by tests.
-    pub fn open(path: PathBuf) -> Self {
-        std::fs::create_dir_all(&path).expect("cannot create project directory");
-        let db = db::open_at(&path).expect("failed to open database");
-        let local_source_id = Self::ensure_local_source(&db);
-        Self::ensure_default_conn_type(&db);
-        crate::proxy::load(&path);
-        let keybinds = Self::load_keybinds(&path);
-        let plugin_settings = Self::load_plugin_settings(&path);
-        let app_settings = Self::load_app_settings(&path);
-        let workers = WorkerRegistry::default();
-        let import_queue: ImportQueue = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let profiler_path = std::env::var_os("TIMELINE_DEBUG_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| path.join(".claude/debug"))
-            .join("profiler/profile_latest.json");
-
-        let mut app = Self {
-            db,
-            project_path: path,
+    fn base(
+        store: Box<dyn Store>,
+        project_path: PathBuf,
+        local_source_id: Uuid,
+        keybinds: KeybindsConfig,
+    ) -> Self {
+        Self {
+            store,
+            project_path,
             events: vec![],
             connections: vec![],
             tags: vec![],
@@ -370,6 +440,7 @@ impl App {
             selected_source: None,
             last_selected_source: None,
             edit_source_id: String::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             import_msg: String::new(),
             show_views: false,
             edit_name: String::new(),
@@ -391,13 +462,18 @@ impl App {
             add_conn_type_name: String::new(),
             add_conn_type_color: [100, 180, 255],
             tag_panel_sel: PanelSel::default(),
+            scroll_to_tag: None,
             conn_type_panel_sel: PanelSel::default(),
             active_tab: Tab::File,
             tag_search: String::new(),
+            tag_view_tree: true,
+            tag_tree_collapsed: HashSet::new(),
             edit_tag_input: String::new(),
             tag_input_cursor: None,
             tag_query_draft: String::new(),
             tag_query_dirty_since: None,
+            desc_query_draft: String::new(),
+            desc_query_dirty_since: None,
             view_save_dirty_since: None,
             conn_type_edit_id: None,
             conn_type_edit_name: String::new(),
@@ -413,30 +489,44 @@ impl App {
             redo_stack: Vec::new(),
             active_view_id: None,
             prev_filter: FilterState::show_all(),
+            #[cfg(not(target_arch = "wasm32"))]
             show_test_panel: false,
             show_profiler: false,
+            #[cfg(not(target_arch = "wasm32"))]
             test_runner: None,
             keybinds,
             show_settings: false,
             settings_capturing: None,
-            plugin_settings,
-            workers,
-            import_queue,
-            proxy_list_draft: crate::proxy::get_list_sources(),
+            #[cfg(not(target_arch = "wasm32"))]
+            plugin_settings: HashMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            workers: WorkerRegistry::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            import_queue: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            #[cfg(not(target_arch = "wasm32"))]
+            proxy_list_draft: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             proxy_cache_version: u64::MAX,
+            #[cfg(not(target_arch = "wasm32"))]
             proxy_cache_enabled: false,
+            #[cfg(not(target_arch = "wasm32"))]
             proxy_cache_entries: std::sync::Arc::new(Vec::new()),
-            proxy_cache_stats: std::collections::HashMap::new(),
-            app_settings,
+            #[cfg(not(target_arch = "wasm32"))]
+            proxy_cache_stats: HashMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            app_settings: AppSettings::default(),
             right_panel_width: 320.0,
             desc_search_open: false,
             desc_search: String::new(),
-            profiler: Profiler::new(profiler_path),
+            profiler: Profiler::new(PathBuf::new()),
             scroll_to_event: None,
+            scroll_to_source: None,
             data_version: 0,
             timeline_cache_ids: Vec::new(),
+            timeline_cache_event_indices: Vec::new(),
             timeline_cache_event_row: HashMap::new(),
             timeline_cache_conn_ids: Vec::new(),
+            timeline_cache_conn_indices: Vec::new(),
             timeline_cache_src_lane_map: HashMap::new(),
             timeline_cache_conn_col_map: HashMap::new(),
             timeline_cache_orphan_col: 0,
@@ -444,13 +534,42 @@ impl App {
             timeline_cache_total_cols: 1,
             timeline_cache_src_rows: HashMap::new(),
             timeline_cache_conn_rows: HashMap::new(),
+            timeline_cache_primary_cols: Vec::new(),
+            timeline_cache_edges: Vec::new(),
             timeline_cache_version: u64::MAX, // force first build
             timeline_cache_filter: FilterState::show_all(),
             navbar_cache_version: u64::MAX,
             navbar_cache_filter: FilterState::show_all(),
             navbar_cache_events: Vec::new(),
             navbar_cache_conns: Vec::new(),
-        };
+            tags_cache_version: u64::MAX,
+            tags_cache: Vec::new(),
+        }
+    }
+
+    /// Open (or create) a project at `path` without needing an egui context.
+    /// Used both by `new()` and by tests.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn open(path: PathBuf) -> Self {
+        std::fs::create_dir_all(&path).expect("cannot create project directory");
+        let db = db::open_at(&path).expect("failed to open database");
+        let store: Box<dyn Store> = Box::new(crate::store::BonsaiStore::new(db));
+        let local_source_id = Self::ensure_local_source(store.as_ref());
+        Self::ensure_default_conn_type(store.as_ref());
+        crate::proxy::load(&path);
+        let keybinds = Self::load_keybinds(&path);
+        let plugin_settings = Self::load_plugin_settings(&path);
+        let app_settings = Self::load_app_settings(&path);
+        let profiler_path = std::env::var_os("TIMELINE_DEBUG_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| path.join(".claude/debug"))
+            .join("profiler/profile_latest.json");
+
+        let mut app = Self::base(store, path, local_source_id, keybinds);
+        app.plugin_settings = plugin_settings;
+        app.app_settings = app_settings;
+        app.proxy_list_draft = crate::proxy::get_list_sources();
+        app.profiler = Profiler::new(profiler_path);
         app.reload();
 
         // Restart workers that were active when the app last closed
@@ -461,7 +580,42 @@ impl App {
         app
     }
 
-    pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
+    /// Create an app backed by an in-memory snapshot (used by the web build).
+    pub fn from_snapshot(snapshot: ProjectSnapshot) -> Self {
+        let project_name = if snapshot.project_name.trim().is_empty() {
+            "Timeline".to_string()
+        } else {
+            snapshot.project_name.trim().to_string()
+        };
+        let store: Box<dyn Store> = Box::new(MemoryStore::new(snapshot));
+        let local_source_id = Self::ensure_local_source(store.as_ref());
+        Self::ensure_default_conn_type(store.as_ref());
+        let mut app = Self::base(
+            store,
+            PathBuf::from(project_name),
+            local_source_id,
+            KeybindsConfig::default(),
+        );
+        app.reload();
+        app
+    }
+
+    /// Add Hack as a proportional fallback so arrow/triangle glyphs (▲▼▾▸↕↑↓),
+    /// which exist in egui's bundled Hack font but not Ubuntu/emoji fonts, render
+    /// instead of showing blank buttons.
+    pub fn configure_fonts(ctx: &egui::Context) {
+        let mut fonts = egui::FontDefinitions::default();
+        if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional)
+            && !family.iter().any(|f| f == "Hack")
+        {
+            family.push("Hack".to_owned());
+        }
+        ctx.set_fonts(fonts);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        Self::configure_fonts(&cc.egui_ctx);
         let mut app = Self::open(default_project_path());
         if std::env::var("TIMELINE_TEST_PANEL").is_ok() {
             app.show_test_panel = true;
@@ -474,14 +628,16 @@ impl App {
         app
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn open_project(&mut self, path: PathBuf) {
         std::fs::create_dir_all(&path).ok();
         match db::open_at(&path) {
             Ok(new_db) => {
-                self.db = new_db;
+                self.store = Box::new(crate::store::BonsaiStore::new(new_db));
                 self.project_path = path;
-                self.local_source_id = Self::ensure_local_source(&self.db);
-                Self::ensure_default_conn_type(&self.db);
+                let local_source_id = Self::ensure_local_source(self.store.as_ref());
+                self.local_source_id = local_source_id;
+                Self::ensure_default_conn_type(self.store.as_ref());
                 self.plugin_settings = Self::load_plugin_settings(&self.project_path);
                 self.app_settings = Self::load_app_settings(&self.project_path);
                 crate::proxy::load(&self.project_path);
@@ -501,46 +657,56 @@ impl App {
         }
     }
 
-    fn ensure_local_source(db: &Database) -> Uuid {
-        let sources: Vec<SourceDoc> = SourceDoc::all(db).query()
-            .unwrap_or_default().into_iter().map(|d| d.contents).collect();
+    fn ensure_local_source(store: &dyn Store) -> Uuid {
+        let sources = store.load_sources();
         if let Some(s) = sources.iter().find(|s| s.name == "Local") {
             return s.id;
         }
         let s = SourceDoc::local();
         let id = s.id;
-        s.push_into(db).ok();
+        store.save_source(&s);
         id
     }
 
-    fn ensure_default_conn_type(db: &Database) {
-        let types: Vec<ConnectionTypeDoc> = ConnectionTypeDoc::all(db).query()
-            .unwrap_or_default().into_iter().map(|d| d.contents).collect();
-        if types.is_empty() {
+    fn ensure_default_conn_type(store: &dyn Store) {
+        if store.load_conn_types().is_empty() {
             for name in ["relates to", "causes", "concurrent with"] {
-                ConnectionTypeDoc::new(name).push_into(db).ok();
+                store.save_conn_type(&ConnectionTypeDoc::new(name));
             }
         }
     }
 
-    pub(super) fn reload(&mut self) {
-        macro_rules! load {
-            ($T:ty) => {
-                <$T>::all(&self.db)
-                    .query()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|d| d.contents)
-                    .collect()
-            };
+    /// Commit debounced filter drafts (tag and description queries) to `self.filter`.
+    pub(super) fn apply_filter_debounce(&mut self, ctx: &egui::Context) {
+        let mut pending = false;
+        if let Some(since) = self.tag_query_dirty_since {
+            if since.elapsed() >= FILTER_DEBOUNCE {
+                self.filter.tag_query = self.tag_query_draft.clone();
+                self.tag_query_dirty_since = None;
+            } else {
+                pending = true;
+            }
         }
-        self.events = EventDoc::all(&self.db).query().unwrap_or_default()
-            .into_iter().map(|d| { let mut e = d.contents; e.bonsai_key = d.header.id; e }).collect();
-        self.connections = load!(ConnectionDoc);
-        self.tags = load!(TagDoc);
-        self.sources = load!(SourceDoc);
-        self.conn_types = load!(ConnectionTypeDoc);
-        self.saved_views = load!(SavedViewDoc);
+        if let Some(since) = self.desc_query_dirty_since {
+            if since.elapsed() >= FILTER_DEBOUNCE {
+                self.filter.desc_query = self.desc_query_draft.clone();
+                self.desc_query_dirty_since = None;
+            } else {
+                pending = true;
+            }
+        }
+        if pending {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+    }
+
+    pub(super) fn reload(&mut self) {
+        self.events = self.store.load_events();
+        self.connections = self.store.load_connections();
+        self.tags = self.store.load_tags();
+        self.sources = self.store.load_sources();
+        self.conn_types = self.store.load_conn_types();
+        self.saved_views = self.store.load_saved_views();
         let (ordered, conflicts) = sort_events(&self.events);
         self.ordered_ids = ordered;
         self.conflict_ids = conflicts;
@@ -549,36 +715,48 @@ impl App {
 
     // ── Mutation actions (logic, no egui dependency) ──────────────────────────
 
-    pub fn create_event(&mut self, name: String, description: String, time: Option<chrono::DateTime<chrono::Utc>>) -> Uuid {
+    pub fn create_event(
+        &mut self,
+        name: String,
+        description: String,
+        time: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Uuid {
         let mut ev = EventDoc::new(name, self.local_source_id);
         ev.info.description = description;
         ev.time = time;
         let id = ev.info.id;
-        ev.push_into(&self.db).ok();
+        self.store.save_event(&ev);
         self.push_undo(UndoOp::CreateEvent(id));
         self.reload();
         id
     }
 
-    pub fn create_connection_with(&mut self, name: String, description: String, type_id: Uuid, events: HashSet<Uuid>) -> Uuid {
+    pub fn create_connection_with(
+        &mut self,
+        name: String,
+        description: String,
+        type_id: Uuid,
+        events: HashSet<Uuid>,
+    ) -> Uuid {
         let mut conn = ConnectionDoc::new(name, type_id);
         conn.info.description = description;
         conn.events = events;
         let id = conn.info.id;
-        conn.push_into(&self.db).ok();
+        self.store.save_connection(&conn);
         self.push_undo(UndoOp::CreateConnection(id));
         self.reload();
         id
     }
 
     pub fn delete_event_id(&mut self, id: Uuid) {
-        let docs = EventDoc::all(&self.db).query().unwrap_or_default();
-        for doc in docs {
-            if doc.contents.info.id == id {
-                self.push_undo(UndoOp::DeleteEvent(doc.contents.clone()));
-                doc.delete(&self.db).ok();
-                break;
-            }
+        if let Some(doc) = self
+            .store
+            .load_events()
+            .into_iter()
+            .find(|e| e.info.id == id)
+        {
+            self.push_undo(UndoOp::DeleteEvent(doc));
+            self.store.delete_event(id);
         }
         self.selected = None;
         self.extra_selected.clear();
@@ -586,13 +764,14 @@ impl App {
     }
 
     pub fn delete_connection_id(&mut self, id: Uuid) {
-        let docs = ConnectionDoc::all(&self.db).query().unwrap_or_default();
-        for doc in docs {
-            if doc.contents.info.id == id {
-                self.push_undo(UndoOp::DeleteConnection(doc.contents.clone()));
-                doc.delete(&self.db).ok();
-                break;
-            }
+        if let Some(doc) = self
+            .store
+            .load_connections()
+            .into_iter()
+            .find(|c| c.info.id == id)
+        {
+            self.push_undo(UndoOp::DeleteConnection(doc));
+            self.store.delete_connection(id);
         }
         self.selected = None;
         self.extra_selected.clear();
@@ -600,21 +779,29 @@ impl App {
     }
 
     pub fn update_event(&mut self, id: Uuid, f: impl FnOnce(&mut EventDoc)) {
-        let docs = EventDoc::all(&self.db).query().unwrap_or_default();
-        if let Some(mut doc) = docs.into_iter().find(|d| d.contents.info.id == id) {
-            self.push_undo(UndoOp::Event(doc.contents.clone()));
-            f(&mut doc.contents);
-            doc.update(&self.db).ok();
+        if let Some(mut doc) = self
+            .store
+            .load_events()
+            .into_iter()
+            .find(|e| e.info.id == id)
+        {
+            self.push_undo(UndoOp::Event(doc.clone()));
+            f(&mut doc);
+            self.store.save_event(&doc);
             self.reload();
         }
     }
 
     pub fn update_connection(&mut self, id: Uuid, f: impl FnOnce(&mut ConnectionDoc)) {
-        let docs = ConnectionDoc::all(&self.db).query().unwrap_or_default();
-        if let Some(mut doc) = docs.into_iter().find(|d| d.contents.info.id == id) {
-            self.push_undo(UndoOp::Connection(doc.contents.clone()));
-            f(&mut doc.contents);
-            doc.update(&self.db).ok();
+        if let Some(mut doc) = self
+            .store
+            .load_connections()
+            .into_iter()
+            .find(|c| c.info.id == id)
+        {
+            self.push_undo(UndoOp::Connection(doc.clone()));
+            f(&mut doc);
+            self.store.save_connection(&doc);
             self.reload();
         }
     }
@@ -631,11 +818,14 @@ impl App {
         match op {
             UndoOp::Event(before) => {
                 let id = before.info.id;
-                let docs = EventDoc::all(&self.db).query().unwrap_or_default();
-                if let Some(mut doc) = docs.into_iter().find(|d| d.contents.info.id == id) {
-                    let inverse = UndoOp::Event(doc.contents.clone());
-                    doc.contents = before;
-                    doc.update(&self.db).ok();
+                if let Some(doc) = self
+                    .store
+                    .load_events()
+                    .into_iter()
+                    .find(|e| e.info.id == id)
+                {
+                    let inverse = UndoOp::Event(doc);
+                    self.store.save_event(&before);
                     self.reload();
                     return Some(inverse);
                 }
@@ -643,45 +833,54 @@ impl App {
             }
             UndoOp::Connection(before) => {
                 let id = before.info.id;
-                let docs = ConnectionDoc::all(&self.db).query().unwrap_or_default();
-                if let Some(mut doc) = docs.into_iter().find(|d| d.contents.info.id == id) {
-                    let inverse = UndoOp::Connection(doc.contents.clone());
-                    doc.contents = before;
-                    doc.update(&self.db).ok();
+                if let Some(doc) = self
+                    .store
+                    .load_connections()
+                    .into_iter()
+                    .find(|c| c.info.id == id)
+                {
+                    let inverse = UndoOp::Connection(doc);
+                    self.store.save_connection(&before);
                     self.reload();
                     return Some(inverse);
                 }
                 None
             }
             UndoOp::CreateEvent(id) => {
-                let docs = EventDoc::all(&self.db).query().unwrap_or_default();
-                if let Some(doc) = docs.into_iter().find(|d| d.contents.info.id == id) {
-                    let snapshot = doc.contents.clone();
-                    doc.delete(&self.db).ok();
+                if let Some(doc) = self
+                    .store
+                    .load_events()
+                    .into_iter()
+                    .find(|e| e.info.id == id)
+                {
+                    self.store.delete_event(id);
                     self.reload();
-                    return Some(UndoOp::DeleteEvent(snapshot));
+                    return Some(UndoOp::DeleteEvent(doc));
                 }
                 None
             }
             UndoOp::CreateConnection(id) => {
-                let docs = ConnectionDoc::all(&self.db).query().unwrap_or_default();
-                if let Some(doc) = docs.into_iter().find(|d| d.contents.info.id == id) {
-                    let snapshot = doc.contents.clone();
-                    doc.delete(&self.db).ok();
+                if let Some(doc) = self
+                    .store
+                    .load_connections()
+                    .into_iter()
+                    .find(|c| c.info.id == id)
+                {
+                    self.store.delete_connection(id);
                     self.reload();
-                    return Some(UndoOp::DeleteConnection(snapshot));
+                    return Some(UndoOp::DeleteConnection(doc));
                 }
                 None
             }
             UndoOp::DeleteEvent(doc) => {
                 let id = doc.info.id;
-                doc.push_into(&self.db).ok();
+                self.store.save_event(&doc);
                 self.reload();
                 Some(UndoOp::CreateEvent(id))
             }
             UndoOp::DeleteConnection(doc) => {
                 let id = doc.info.id;
-                doc.push_into(&self.db).ok();
+                self.store.save_connection(&doc);
                 self.reload();
                 Some(UndoOp::CreateConnection(id))
             }
@@ -705,28 +904,50 @@ impl App {
 
     // Delete everything in the current multi-selection as one undo step.
     pub(super) fn delete_selected(&mut self) {
-        let ev_ids: Vec<Uuid> = self.selected.iter().chain(self.extra_selected.iter())
-            .filter_map(|s| if let Selected::Event(id) = s { Some(*id) } else { None })
+        let ev_ids: Vec<Uuid> = self
+            .selected
+            .iter()
+            .chain(self.extra_selected.iter())
+            .filter_map(|s| {
+                if let Selected::Event(id) = s {
+                    Some(*id)
+                } else {
+                    None
+                }
+            })
             .collect();
-        let conn_ids: Vec<Uuid> = self.selected.iter().chain(self.extra_selected.iter())
-            .filter_map(|s| if let Selected::Connection(id) = s { Some(*id) } else { None })
+        let conn_ids: Vec<Uuid> = self
+            .selected
+            .iter()
+            .chain(self.extra_selected.iter())
+            .filter_map(|s| {
+                if let Selected::Connection(id) = s {
+                    Some(*id)
+                } else {
+                    None
+                }
+            })
             .collect();
-        if ev_ids.is_empty() && conn_ids.is_empty() { return; }
+        if ev_ids.is_empty() && conn_ids.is_empty() {
+            return;
+        }
 
         let mut ops: Vec<UndoOp> = Vec::new();
-        for doc in EventDoc::all(&self.db).query().unwrap_or_default() {
-            if ev_ids.contains(&doc.contents.info.id) {
-                ops.push(UndoOp::DeleteEvent(doc.contents.clone()));
-                doc.delete(&self.db).ok();
+        for doc in self.store.load_events() {
+            if ev_ids.contains(&doc.info.id) {
+                ops.push(UndoOp::DeleteEvent(doc.clone()));
+                self.store.delete_event(doc.info.id);
             }
         }
-        for doc in ConnectionDoc::all(&self.db).query().unwrap_or_default() {
-            if conn_ids.contains(&doc.contents.info.id) {
-                ops.push(UndoOp::DeleteConnection(doc.contents.clone()));
-                doc.delete(&self.db).ok();
+        for doc in self.store.load_connections() {
+            if conn_ids.contains(&doc.info.id) {
+                ops.push(UndoOp::DeleteConnection(doc.clone()));
+                self.store.delete_connection(doc.info.id);
             }
         }
-        if !ops.is_empty() { self.push_undo(UndoOp::Multi(ops)); }
+        if !ops.is_empty() {
+            self.push_undo(UndoOp::Multi(ops));
+        }
         self.selected = None;
         self.extra_selected.clear();
         self.reload();
@@ -734,12 +955,17 @@ impl App {
 
     // Select all currently visible events and connections.
     pub(super) fn select_all_visible(&mut self) {
-        let mut all: Vec<Selected> = self.events.iter()
+        let mut all: Vec<Selected> = self
+            .events
+            .iter()
             .filter(|e| event_visible(e, &self.tags, &self.filter))
             .map(|e| Selected::Event(e.info.id))
-            .chain(self.connections.iter()
-                .filter(|c| connection_visible(c, &self.tags, &self.filter))
-                .map(|c| Selected::Connection(c.info.id)))
+            .chain(
+                self.connections
+                    .iter()
+                    .filter(|c| connection_visible(c, &self.tags, &self.filter))
+                    .map(|c| Selected::Connection(c.info.id)),
+            )
             .collect();
         self.selected = all.pop();
         self.extra_selected = all.into_iter().collect();
@@ -762,31 +988,63 @@ impl App {
     }
 
     pub(super) fn find_or_create_tag(&mut self, query: &str) -> Uuid {
-        let parts: Vec<&str> = query.split("::").map(str::trim).filter(|s| !s.is_empty()).collect();
-        if parts.is_empty() { return Uuid::nil(); }
+        self.find_or_create_tag_impl(query, true)
+    }
+
+    /// Like `find_or_create_tag`, but new tags keep `order = 0` instead of
+    /// receiving an increasing priority. Used for plugin imports so imported
+    /// tags do not add ordering to the project.
+    pub(super) fn find_or_create_tag_unordered(&mut self, query: &str) -> Uuid {
+        self.find_or_create_tag_impl(query, false)
+    }
+
+    fn find_or_create_tag_impl(&mut self, query: &str, assign_order: bool) -> Uuid {
+        let parts: Vec<&str> = query
+            .split("::")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if parts.is_empty() {
+            return Uuid::nil();
+        }
         let mut next_order = self.tags.iter().map(|t| t.order).max().unwrap_or(0) + 1;
         let mut prefix: Vec<Uuid> = vec![];
         let mut final_id = Uuid::nil();
         for part in &parts {
-            if let Some(t) = self.tags.iter().find(|t| t.name.as_str() == *part && t.prefix == prefix) {
+            if let Some(t) = self
+                .tags
+                .iter()
+                .find(|t| t.name.as_str() == *part && t.prefix == prefix)
+            {
                 final_id = t.id;
             } else {
                 let tag = TagDoc {
-                    id: Uuid::new_v4(), name: part.to_string(), prefix: prefix.clone(),
-                    order: next_order, bg_color: None, text_color: None,
+                    id: Uuid::new_v4(),
+                    name: part.to_string(),
+                    prefix: prefix.clone(),
+                    order: if assign_order { next_order } else { 0 },
+                    bg_color: None,
+                    text_color: None,
                 };
                 next_order += 1;
                 final_id = tag.id;
-                self.tags.push(tag.clone()); // update in-place; caller does reload()
-                tag.push_into(&self.db).ok();
+                self.store.save_tag(&tag);
+                self.tags.push(tag); // update in-place; caller does reload()
             }
             prefix.push(final_id);
         }
         final_id
     }
 
-    pub fn import_from_plugin(&mut self, data: ImportData, plugin_id: Option<&str>) -> (usize, usize) {
-        let source_doc = self.sources.iter()
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn import_from_plugin(
+        &mut self,
+        data: ImportData,
+        plugin_id: Option<&str>,
+    ) -> (usize, usize) {
+        let source_doc = self
+            .sources
+            .iter()
             .find(|s| s.source_id.as_deref() == Some(&data.source_id))
             .cloned()
             .unwrap_or_else(|| {
@@ -799,27 +1057,35 @@ impl App {
                     tags: HashSet::new(),
                 };
                 let copy = s.clone();
-                s.push_into(&self.db).ok();
+                self.store.save_source(&s);
                 copy
             });
 
         let now = chrono::Utc::now();
-        let plugin_tag = plugin_id.map(|pid| self.find_or_create_tag(&format!("plugin::{pid}")));
+        let plugin_tag =
+            plugin_id.map(|pid| self.find_or_create_tag_unordered(&format!("plugin::{pid}")));
 
-        let docs = SourceDoc::all(&self.db).query().unwrap_or_default();
-        for mut doc in docs {
-            if doc.contents.id == source_doc.id {
-                doc.contents.last_synced = Some(now);
-                if let Some(tid) = plugin_tag { if tid != Uuid::nil() { doc.contents.tags.insert(tid); } }
-                doc.update(&self.db).ok();
-                break;
+        if let Some(mut doc) = self
+            .store
+            .load_sources()
+            .into_iter()
+            .find(|s| s.id == source_doc.id)
+        {
+            doc.last_synced = Some(now);
+            if let Some(tid) = plugin_tag {
+                if tid != Uuid::nil() {
+                    doc.tags.insert(tid);
+                }
             }
+            self.store.save_source(&doc);
         }
 
-        // Use in-memory events for existence check (O(1) per event, no full DB scan).
-        let existing_keys: HashMap<String, (Uuid, u64)> = self.events.iter()
+        // Use in-memory events for existence check (O(1) per event, no full scan).
+        let existing_ids: HashMap<String, Uuid> = self
+            .events
+            .iter()
             .filter(|e| e.sources.contains(&source_doc.id))
-            .map(|e| (e.info.name.clone(), (e.info.id, e.bonsai_key)))
+            .map(|e| (e.info.name.clone(), e.info.id))
             .collect();
 
         let mut name_to_uuid: HashMap<String, Uuid> = HashMap::new();
@@ -827,16 +1093,18 @@ impl App {
         for ev_import in data.events {
             let mut tags_set = std::collections::HashSet::new();
             for tag_path in &ev_import.tags {
-                let tid = self.find_or_create_tag(tag_path);
-                if tid != Uuid::nil() { tags_set.insert(tid); }
+                let tid = self.find_or_create_tag_unordered(tag_path);
+                if tid != Uuid::nil() {
+                    tags_set.insert(tid);
+                }
             }
-            if let Some(&(uid, bk)) = existing_keys.get(&ev_import.name) {
+            if let Some(&uid) = existing_ids.get(&ev_import.name) {
                 name_to_uuid.insert(ev_import.name, uid);
-                if let Ok(Some(mut doc)) = EventDoc::get(&bk, &self.db) {
-                    doc.contents.time = ev_import.time;
-                    doc.contents.info.description = ev_import.description;
-                    doc.contents.info.tags = tags_set;
-                    doc.update(&self.db).ok();
+                if let Some(mut ev) = self.store.load_events().into_iter().find(|e| e.info.id == uid) {
+                    ev.time = ev_import.time;
+                    ev.info.description = ev_import.description;
+                    ev.info.tags = tags_set;
+                    self.store.save_event(&ev);
                 }
             } else {
                 let mut ev = EventDoc::new(ev_import.name.clone(), source_doc.id);
@@ -844,7 +1112,7 @@ impl App {
                 ev.info.description = ev_import.description;
                 ev.info.tags = tags_set;
                 name_to_uuid.insert(ev_import.name, ev.info.id);
-                ev.push_into(&self.db).ok();
+                self.store.save_event(&ev);
                 events_added += 1;
             }
         }
@@ -854,13 +1122,17 @@ impl App {
             for ci in data.connections {
                 let mut conn = ConnectionDoc::new(ci.name, ct.id);
                 for tag_path in &ci.tags {
-                    let tid = self.find_or_create_tag(tag_path);
-                    if tid != Uuid::nil() { conn.info.tags.insert(tid); }
+                    let tid = self.find_or_create_tag_unordered(tag_path);
+                    if tid != Uuid::nil() {
+                        conn.info.tags.insert(tid);
+                    }
                 }
                 for ev_name in &ci.event_names {
-                    if let Some(&uid) = name_to_uuid.get(ev_name) { conn.events.insert(uid); }
+                    if let Some(&uid) = name_to_uuid.get(ev_name) {
+                        conn.events.insert(uid);
+                    }
                 }
-                conn.push_into(&self.db).ok();
+                self.store.save_connection(&conn);
                 connections_added += 1;
             }
         }
@@ -870,15 +1142,22 @@ impl App {
 
     // Multi-source import (e.g. YouTube: one ImportData per author).
     // Two-pass so connections can cross-reference events from different sources.
-    pub fn import_from_plugin_multi(&mut self, all_data: Vec<ImportData>, plugin_id: &str) -> (usize, usize) {
-        let plugin_tag = self.find_or_create_tag(&format!("plugin::{plugin_id}"));
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn import_from_plugin_multi(
+        &mut self,
+        all_data: Vec<ImportData>,
+        plugin_id: &str,
+    ) -> (usize, usize) {
+        let plugin_tag = self.find_or_create_tag_unordered(&format!("plugin::{plugin_id}"));
 
         let mut name_to_uuid: HashMap<String, Uuid> = HashMap::new();
         let mut source_ids: Vec<Uuid> = Vec::new();
         let mut events_added = 0;
 
         for data in &all_data {
-            let existing = self.sources.iter()
+            let existing = self
+                .sources
+                .iter()
                 .find(|s| s.source_id.as_deref() == Some(&data.source_id))
                 .map(|s| s.id);
             let source_id = existing.unwrap_or_else(|| {
@@ -891,7 +1170,7 @@ impl App {
                     tags: HashSet::new(),
                 };
                 let id = s.id;
-                s.push_into(&self.db).ok();
+                self.store.save_source(&s);
                 id
             });
             source_ids.push(source_id);
@@ -900,23 +1179,26 @@ impl App {
                 let mut doc = EventDoc::new(ev.name.clone(), source_id);
                 doc.time = ev.time;
                 for tag_path in &ev.tags {
-                    let tid = self.find_or_create_tag(tag_path); // internally calls reload
-                    if tid != Uuid::nil() { doc.info.tags.insert(tid); }
+                    let tid = self.find_or_create_tag_unordered(tag_path); // internally calls reload
+                    if tid != Uuid::nil() {
+                        doc.info.tags.insert(tid);
+                    }
                 }
                 name_to_uuid.insert(ev.name.clone(), doc.info.id);
-                doc.push_into(&self.db).ok();
+                self.store.save_event(&doc);
                 events_added += 1;
             }
         }
 
         // Stamp plugin tag + last_synced on all created/found sources
         let now = chrono::Utc::now();
-        let db_docs = SourceDoc::all(&self.db).query().unwrap_or_default();
-        for mut doc in db_docs {
-            if source_ids.contains(&doc.contents.id) {
-                if plugin_tag != Uuid::nil() { doc.contents.tags.insert(plugin_tag); }
-                doc.contents.last_synced = Some(now);
-                doc.update(&self.db).ok();
+        for mut doc in self.store.load_sources() {
+            if source_ids.contains(&doc.id) {
+                if plugin_tag != Uuid::nil() {
+                    doc.tags.insert(plugin_tag);
+                }
+                doc.last_synced = Some(now);
+                self.store.save_source(&doc);
             }
         }
 
@@ -927,13 +1209,17 @@ impl App {
                 for ci in &data.connections {
                     let mut conn = ConnectionDoc::new(ci.name.clone(), ct.id);
                     for tag_path in &ci.tags {
-                        let tid = self.find_or_create_tag(tag_path);
-                        if tid != Uuid::nil() { conn.info.tags.insert(tid); }
+                        let tid = self.find_or_create_tag_unordered(tag_path);
+                        if tid != Uuid::nil() {
+                            conn.info.tags.insert(tid);
+                        }
                     }
                     for ev_name in &ci.event_names {
-                        if let Some(&uid) = name_to_uuid.get(ev_name) { conn.events.insert(uid); }
+                        if let Some(&uid) = name_to_uuid.get(ev_name) {
+                            conn.events.insert(uid);
+                        }
                     }
-                    conn.push_into(&self.db).ok();
+                    self.store.save_connection(&conn);
                     connections_added += 1;
                 }
             }
@@ -943,6 +1229,7 @@ impl App {
         (events_added, connections_added)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn load_keybinds(path: &std::path::Path) -> KeybindsConfig {
         let p = path.join("keybinds.json");
         std::fs::read_to_string(&p)
@@ -951,6 +1238,7 @@ impl App {
             .unwrap_or_default()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn save_keybinds(&self) {
         let p = self.project_path.join("keybinds.json");
         if let Ok(json) = serde_json::to_string_pretty(&self.keybinds) {
@@ -958,6 +1246,10 @@ impl App {
         }
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn save_keybinds(&self) {}
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn load_plugin_settings(path: &std::path::Path) -> HashMap<String, String> {
         let p = path.join("plugin_settings.json");
         std::fs::read_to_string(&p)
@@ -966,6 +1258,7 @@ impl App {
             .unwrap_or_default()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn save_plugin_settings(&self) {
         let p = self.project_path.join("plugin_settings.json");
         if let Ok(json) = serde_json::to_string_pretty(&self.plugin_settings) {
@@ -973,6 +1266,7 @@ impl App {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn load_app_settings(path: &std::path::Path) -> AppSettings {
         std::fs::read_to_string(path.join("app_settings.json"))
             .ok()
@@ -980,12 +1274,14 @@ impl App {
             .unwrap_or_default()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn save_app_settings(&self) {
         if let Ok(json) = serde_json::to_string_pretty(&self.app_settings) {
             std::fs::write(self.project_path.join("app_settings.json"), json).ok();
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn save_active_workers(&self) {
         let infos = self.workers.active_infos();
         if let Ok(json) = serde_json::to_string_pretty(&infos) {
@@ -993,6 +1289,7 @@ impl App {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn respawn_saved_workers(&mut self) {
         use crate::plugins;
         let p = self.project_path.join("active_workers.json");
@@ -1020,8 +1317,11 @@ impl App {
     }
 
     /// Switch the app to a fresh temp DB for scenario `idx`, saving the current path.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn open_test_scenario(&mut self, idx: usize) {
-        let original_path = self.test_runner.as_ref()
+        let original_path = self
+            .test_runner
+            .as_ref()
             .map(|r| r.original_path.clone())
             .unwrap_or_else(|| self.project_path.clone());
 
@@ -1029,7 +1329,10 @@ impl App {
         let _ = std::fs::remove_dir_all(&temp_path);
         self.open_project(temp_path);
 
-        let steps = tests::scenarios::ALL.get(idx).map(|s| s.steps.len()).unwrap_or(0);
+        let steps = tests::scenarios::ALL
+            .get(idx)
+            .map(|s| s.steps.len())
+            .unwrap_or(0);
         self.test_runner = Some(TestRunner {
             scenario_idx: idx,
             step_idx: 0,
@@ -1039,6 +1342,7 @@ impl App {
     }
 
     /// Restore the original project and close the test panel.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn close_test_panel(&mut self) {
         if let Some(runner) = self.test_runner.take() {
             self.open_project(runner.original_path);
@@ -1047,113 +1351,131 @@ impl App {
     }
 
     pub fn clear_test_data(&mut self) {
-        let event_docs = EventDoc::all(&self.db).query().unwrap_or_default();
-        for doc in event_docs { doc.delete(&self.db).ok(); }
-        let conn_docs = ConnectionDoc::all(&self.db).query().unwrap_or_default();
-        for doc in conn_docs { doc.delete(&self.db).ok(); }
-        let tag_docs = TagDoc::all(&self.db).query().unwrap_or_default();
-        for doc in tag_docs { doc.delete(&self.db).ok(); }
+        for doc in self.store.load_events() {
+            self.store.delete_event(doc.info.id);
+        }
+        for doc in self.store.load_connections() {
+            self.store.delete_connection(doc.info.id);
+        }
+        for doc in self.store.load_tags() {
+            self.store.delete_tag(doc.id);
+        }
         self.selected = None;
         self.extra_selected.clear();
         self.reload();
     }
 
-    pub(super) fn reorder_tag(&mut self, moved_id: Uuid, delta: i32) {
-        let mut sorted: Vec<Uuid> = self.tags.iter().map(|t| t.id).collect();
-        sorted.sort_by_key(|id| self.tags.iter().find(|t| t.id == *id).map(|t| t.order).unwrap_or(0));
-        if let Some(pos) = sorted.iter().position(|id| *id == moved_id) {
-            let new_pos = (pos as i32 + delta).clamp(0, sorted.len() as i32 - 1) as usize;
-            if new_pos == pos { return; }
-            sorted.remove(pos);
-            sorted.insert(new_pos, moved_id);
-            let docs = TagDoc::all(&self.db).query().unwrap_or_default();
-            for mut doc in docs {
-                if let Some(i) = sorted.iter().position(|id| *id == doc.contents.id) {
-                    doc.contents.order = (i + 1) as u32;
-                    doc.update(&self.db).ok();
-                }
-            }
-            self.reload();
-        }
-    }
 }
 
 #[cfg(test)]
 impl App {
-    pub fn events(&self) -> &[EventDoc] { &self.events }
-    pub fn connections(&self) -> &[ConnectionDoc] { &self.connections }
-    pub fn conn_types(&self) -> &[ConnectionTypeDoc] { &self.conn_types }
+    pub fn events(&self) -> &[EventDoc] {
+        &self.events
+    }
+    pub fn connections(&self) -> &[ConnectionDoc] {
+        &self.connections
+    }
+    pub fn conn_types(&self) -> &[ConnectionTypeDoc] {
+        &self.conn_types
+    }
 }
 
 // ── eframe::App ───────────────────────────────────────────────────────────────
 
 impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        if self.app_settings.restart_workers_on_startup {
-            self.save_active_workers();
-        } else {
-            // clean up stale file
-            std::fs::remove_file(self.project_path.join("active_workers.json")).ok();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.app_settings.restart_workers_on_startup {
+                self.save_active_workers();
+            } else {
+                // clean up stale file
+                std::fs::remove_file(self.project_path.join("active_workers.json")).ok();
+            }
         }
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.profiler.begin_frame();
         // Poll worker status updates and drain import queue every frame
-        self.workers.poll();
-        crate::proxy::save_if_dirty(&self.project_path);
-        crate::proxy::check_auto_fetch(&self.project_path);
-        let pending: Vec<_> = {
-            let mut q = self.import_queue.lock().unwrap();
-            q.drain(..).collect()
-        };
-        let had_imports = !pending.is_empty();
-        for (plugin_id, data) in pending {
-            self.import_from_plugin(data, Some(&plugin_id));
-        }
-        if had_imports { self.reload(); }
-        // Repaint while workers are active: 200ms for running, 2s for paused
-        let active = self.workers.active_infos();
-        if !active.is_empty() {
-            let any_running = active.iter().any(|i| i.status == crate::workers::WorkerStatus::Running);
-            ctx.request_repaint_after(std::time::Duration::from_millis(if any_running { 200 } else { 2000 }));
-        }
-
-        let no_focus = !ctx.memory(|m| m.focused().is_some());
-        let (do_undo, do_redo, do_test_panel, do_select_all, do_delete_multi, do_profiler) = ctx.input(|i| (
-            self.keybinds.undo.matches(i),
-            self.keybinds.redo.matches(i),
-            self.keybinds.test_panel.matches(i),
-            no_focus && i.modifiers.ctrl && i.key_pressed(egui::Key::A),
-            no_focus && !self.extra_selected.is_empty() && self.keybinds.delete.matches(i),
-            i.key_pressed(egui::Key::F12),
-        ));
-        if do_undo { self.undo(); }
-        if do_redo { self.redo(); }
-        if do_select_all { self.select_all_visible(); }
-        if do_delete_multi { self.delete_selected(); }
-        if do_test_panel {
-            if self.show_test_panel { self.close_test_panel(); }
-            else { self.show_test_panel = true; }
-        }
-        if do_profiler { self.show_profiler = !self.show_profiler; }
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title(
-            format!("Timeline — {}", self.project_path.display())
-        ));
-
-        // Apply tag_query debounce: commit draft to filter after 400ms or Enter
-        if let Some(since) = self.tag_query_dirty_since {
-            if since.elapsed() >= std::time::Duration::from_millis(400) {
-                self.filter.tag_query = self.tag_query_draft.clone();
-                self.tag_query_dirty_since = None;
-            } else {
-                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.workers.poll();
+            crate::proxy::save_if_dirty(&self.project_path);
+            crate::proxy::check_auto_fetch(&self.project_path);
+            let pending: Vec<_> = {
+                let mut q = self.import_queue.lock().unwrap();
+                q.drain(..).collect()
+            };
+            let had_imports = !pending.is_empty();
+            for (plugin_id, data) in pending {
+                self.import_from_plugin(data, Some(&plugin_id));
+            }
+            if had_imports {
+                self.reload();
+            }
+            // Repaint while workers are active: 200ms for running, 2s for paused
+            let active = self.workers.active_infos();
+            if !active.is_empty() {
+                let any_running = active
+                    .iter()
+                    .any(|i| i.status == crate::workers::WorkerStatus::Running);
+                ctx.request_repaint_after(std::time::Duration::from_millis(if any_running {
+                    200
+                } else {
+                    2000
+                }));
             }
         }
 
+        let no_focus = !ctx.memory(|m| m.focused().is_some());
+        let (do_undo, do_redo, do_test_panel, do_select_all, do_delete_multi, do_profiler) = ctx
+            .input(|i| {
+                (
+                    self.keybinds.undo.matches(i),
+                    self.keybinds.redo.matches(i),
+                    self.keybinds.test_panel.matches(i),
+                    no_focus && i.modifiers.ctrl && i.key_pressed(egui::Key::A),
+                    no_focus && !self.extra_selected.is_empty() && self.keybinds.delete.matches(i),
+                    i.key_pressed(egui::Key::F12),
+                )
+            });
+        if do_undo {
+            self.undo();
+        }
+        if do_redo {
+            self.redo();
+        }
+        if do_select_all {
+            self.select_all_visible();
+        }
+        if do_delete_multi {
+            self.delete_selected();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if do_test_panel {
+            if self.show_test_panel {
+                self.close_test_panel();
+            } else {
+                self.show_test_panel = true;
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = do_test_panel;
+        if do_profiler {
+            self.show_profiler = !self.show_profiler;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
+            "Timeline — {}",
+            self.project_path.display()
+        )));
+
+        self.apply_filter_debounce(ctx);
+
         // Auto-save filter to active view — debounced 1s to avoid DB writes on every keystroke/click
         if self.filter != self.prev_filter {
-            self.view_save_dirty_since.get_or_insert_with(std::time::Instant::now);
+            self.view_save_dirty_since
+                .get_or_insert_with(web_time::Instant::now);
             self.prev_filter = self.filter.clone();
         }
         if let Some(since) = self.view_save_dirty_since {
@@ -1161,13 +1483,14 @@ impl eframe::App for App {
                 self.view_save_dirty_since = None;
                 if let Some(vid) = self.active_view_id {
                     let filter = self.filter.clone();
-                    let docs = SavedViewDoc::all(&self.db).query().unwrap_or_default();
-                    for mut doc in docs {
-                        if doc.contents.id == vid {
-                            doc.contents.filter = filter.clone();
-                            doc.update(&self.db).ok();
-                            break;
-                        }
+                    if let Some(mut view) = self
+                        .store
+                        .load_saved_views()
+                        .into_iter()
+                        .find(|v| v.id == vid)
+                    {
+                        view.filter = filter.clone();
+                        self.store.save_saved_view(&view);
                     }
                     if let Some(v) = self.saved_views.iter_mut().find(|v| v.id == vid) {
                         v.filter = filter;
@@ -1178,33 +1501,62 @@ impl eframe::App for App {
             }
         }
 
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         self.top_bar(ctx);
         self.profiler.record("top_bar", t.elapsed());
 
-        if self.show_test_panel { self.test_panel(ctx); }
-        if self.show_settings   { self.settings_window(ctx); }
-        if self.show_profiler   { self.profiler_window(ctx); }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.show_test_panel {
+            self.test_panel(ctx);
+        }
+        if self.show_settings {
+            self.settings_window(ctx);
+        }
+        if self.show_profiler {
+            self.profiler_window(ctx);
+        }
 
         match self.active_tab {
             Tab::File => {
-                let t = std::time::Instant::now();
+                let t = web_time::Instant::now();
                 self.navbar(ctx);
                 self.profiler.record("navbar", t.elapsed());
 
-                let t = std::time::Instant::now();
+                let t = web_time::Instant::now();
                 self.right_panel(ctx);
                 self.profiler.record("right_panel", t.elapsed());
 
-                let t = std::time::Instant::now();
+                let t = web_time::Instant::now();
                 self.timeline_panel(ctx);
                 self.profiler.record("timeline_panel", t.elapsed());
             }
-            Tab::Tags => { let t = std::time::Instant::now(); self.tags_panel(ctx); self.profiler.record("tags_panel", t.elapsed()); }
-            Tab::Connections => { let t = std::time::Instant::now(); self.connections_panel(ctx); self.profiler.record("connections_panel", t.elapsed()); }
-            Tab::Sources => { let t = std::time::Instant::now(); self.sources_panel(ctx); self.profiler.record("sources_panel", t.elapsed()); }
-            Tab::Plugins => { let t = std::time::Instant::now(); self.plugins_panel(ctx); self.profiler.record("plugins_panel", t.elapsed()); }
-            Tab::Workers => { let t = std::time::Instant::now(); self.workers_panel(ctx); self.profiler.record("workers_panel", t.elapsed()); }
+            Tab::Tags => {
+                let t = web_time::Instant::now();
+                self.tags_panel(ctx);
+                self.profiler.record("tags_panel", t.elapsed());
+            }
+            Tab::Connections => {
+                let t = web_time::Instant::now();
+                self.connections_panel(ctx);
+                self.profiler.record("connections_panel", t.elapsed());
+            }
+            Tab::Sources => {
+                let t = web_time::Instant::now();
+                self.sources_panel(ctx);
+                self.profiler.record("sources_panel", t.elapsed());
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Tab::Plugins => {
+                let t = web_time::Instant::now();
+                self.plugins_panel(ctx);
+                self.profiler.record("plugins_panel", t.elapsed());
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Tab::Workers => {
+                let t = web_time::Instant::now();
+                self.workers_panel(ctx);
+                self.profiler.record("workers_panel", t.elapsed());
+            }
         }
 
         self.profiler.end_frame();
@@ -1233,20 +1585,31 @@ impl App {
                     });
                 });
                 ui.separator();
-                egui::Grid::new("prof_grid").striped(true).min_col_width(130.0).show(ui, |ui| {
-                    ui.label(egui::RichText::new("section").weak().small());
-                    ui.label(egui::RichText::new("avg ms").weak().small());
-                    ui.label(egui::RichText::new("max ms").weak().small());
-                    ui.end_row();
-                    for (name, avg, max) in &stats {
-                        let hot = *avg > 5.0;
-                        let color = if hot { egui::Color32::from_rgb(220, 100, 60) } else { egui::Color32::WHITE };
-                        ui.label(egui::RichText::new(*name).monospace().small());
-                        ui.label(egui::RichText::new(format!("{avg:.2}")).small().color(color));
-                        ui.label(egui::RichText::new(format!("{max:.2}")).small().weak());
+                egui::Grid::new("prof_grid")
+                    .striped(true)
+                    .min_col_width(130.0)
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new("section").weak().small());
+                        ui.label(egui::RichText::new("avg ms").weak().small());
+                        ui.label(egui::RichText::new("max ms").weak().small());
                         ui.end_row();
-                    }
-                });
+                        for (name, avg, max) in &stats {
+                            let hot = *avg > 5.0;
+                            let color = if hot {
+                                egui::Color32::from_rgb(220, 100, 60)
+                            } else {
+                                egui::Color32::WHITE
+                            };
+                            ui.label(egui::RichText::new(*name).monospace().small());
+                            ui.label(
+                                egui::RichText::new(format!("{avg:.2}"))
+                                    .small()
+                                    .color(color),
+                            );
+                            ui.label(egui::RichText::new(format!("{max:.2}")).small().weak());
+                            ui.end_row();
+                        }
+                    });
             });
         self.show_profiler = open;
     }
@@ -1254,6 +1617,7 @@ impl App {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn default_project_path() -> PathBuf {
     let data_path = PathBuf::from("/data/default");
     if std::fs::create_dir_all(&data_path).is_ok() {
@@ -1264,12 +1628,15 @@ pub(super) fn default_project_path() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("timeline_data"))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn picker_start_dir() -> PathBuf {
     let data = PathBuf::from("/data");
     if data.exists() {
         data
     } else {
-        std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("."))
+        std::env::var("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("."))
     }
 }
 
@@ -1278,10 +1645,10 @@ pub(super) fn fmt_time(t: &chrono::DateTime<chrono::Utc>) -> String {
 }
 
 pub(super) const LANE_COLORS: &[Color32] = &[
-    Color32::from_rgb( 80, 140, 200),
-    Color32::from_rgb(200, 115,  80),
-    Color32::from_rgb( 90, 160,  90),
+    Color32::from_rgb(80, 140, 200),
+    Color32::from_rgb(200, 115, 80),
+    Color32::from_rgb(90, 160, 90),
     Color32::from_rgb(160, 115, 195),
-    Color32::from_rgb(190, 165,  65),
-    Color32::from_rgb( 65, 155, 155),
+    Color32::from_rgb(190, 165, 65),
+    Color32::from_rgb(65, 155, 155),
 ];

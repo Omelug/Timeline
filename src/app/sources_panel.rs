@@ -142,7 +142,7 @@ impl App {
                 tags: HashSet::new(),
             };
             let new_id = s.id;
-            s.push_into(&self.db).ok();
+            self.store.save_source(&s);
             self.reload();
             self.selected_source = Some(new_id);
             self.last_selected_source = None;
@@ -150,47 +150,32 @@ impl App {
         if let Some(id) = do_save_source {
             let name = self.edit_name.clone();
             let sid = self.edit_source_id.clone();
-            let docs = SourceDoc::all(&self.db).query().unwrap_or_default();
-            for mut doc in docs {
-                if doc.contents.id == id {
-                    doc.contents.name = name;
-                    doc.contents.source_id = if sid.is_empty() { None } else { Some(sid) };
-                    doc.update(&self.db).ok();
-                    break;
-                }
+            if let Some(mut doc) = self.store.load_sources().into_iter().find(|s| s.id == id) {
+                doc.name = name;
+                doc.source_id = if sid.is_empty() { None } else { Some(sid) };
+                self.store.save_source(&doc);
             }
             self.reload();
         }
         if let Some(id) = do_delete_source {
-            let docs = SourceDoc::all(&self.db).query().unwrap_or_default();
-            for doc in docs {
-                if doc.contents.id == id { doc.delete(&self.db).ok(); break; }
-            }
+            self.store.delete_source(id);
             self.selected_source = None;
             self.reload();
         }
         if let Some((sid, tag_path)) = do_add_source_tag {
             let tid = self.find_or_create_tag(&tag_path);
             if tid != Uuid::nil() {
-                let docs = SourceDoc::all(&self.db).query().unwrap_or_default();
-                for mut doc in docs {
-                    if doc.contents.id == sid {
-                        doc.contents.tags.insert(tid);
-                        doc.update(&self.db).ok();
-                        break;
-                    }
+                if let Some(mut doc) = self.store.load_sources().into_iter().find(|s| s.id == sid) {
+                    doc.tags.insert(tid);
+                    self.store.save_source(&doc);
                 }
                 self.reload();
             }
         }
         if let Some((sid, tid)) = do_remove_source_tag {
-            let docs = SourceDoc::all(&self.db).query().unwrap_or_default();
-            for mut doc in docs {
-                if doc.contents.id == sid {
-                    doc.contents.tags.remove(&tid);
-                    doc.update(&self.db).ok();
-                    break;
-                }
+            if let Some(mut doc) = self.store.load_sources().into_iter().find(|s| s.id == sid) {
+                doc.tags.remove(&tid);
+                self.store.save_source(&doc);
             }
             self.reload();
         }

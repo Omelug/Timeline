@@ -97,28 +97,26 @@ impl App {
         if let Some(id) = do_save {
             let name = self.conn_type_edit_name.clone();
             let color = self.conn_type_edit_color;
-            let docs = ConnectionTypeDoc::all(&self.db).query().unwrap_or_default();
-            for mut doc in docs {
-                if doc.contents.id == id {
-                    doc.contents.name = name;
-                    doc.contents.color = color;
-                    doc.update(&self.db).ok();
-                    break;
-                }
+            if let Some(mut doc) = self
+                .store
+                .load_conn_types()
+                .into_iter()
+                .find(|c| c.id == id)
+            {
+                doc.name = name;
+                doc.color = color;
+                self.store.save_conn_type(&doc);
             }
             self.conn_type_edit_id = None;
             self.reload();
         }
         if !do_delete.is_empty() {
             let ids: HashSet<Uuid> = do_delete.into_iter().collect();
-            let docs = ConnectionTypeDoc::all(&self.db).query().unwrap_or_default();
-            for doc in docs {
-                if ids.contains(&doc.contents.id) {
-                    if self.conn_type_edit_id == Some(doc.contents.id) {
-                        self.conn_type_edit_id = None;
-                    }
-                    doc.delete(&self.db).ok();
+            for id in ids {
+                if self.conn_type_edit_id == Some(id) {
+                    self.conn_type_edit_id = None;
                 }
+                self.store.delete_conn_type(id);
             }
             self.conn_type_panel_sel.clear();
             self.reload();
@@ -126,7 +124,7 @@ impl App {
         if do_add {
             let mut ct = ConnectionTypeDoc::new(std::mem::take(&mut self.add_conn_type_name));
             ct.color = self.add_conn_type_color;
-            ct.push_into(&self.db).ok();
+            self.store.save_conn_type(&ct);
             self.reload();
         }
     }

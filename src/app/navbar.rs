@@ -79,7 +79,7 @@ impl App {
             let r = ui.add(egui::TextEdit::singleline(&mut self.tag_query_draft)
                 .hint_text("tags: colors::(red|blue)").desired_width(f32::INFINITY));
             if r.changed() {
-                self.tag_query_dirty_since = Some(std::time::Instant::now());
+                self.tag_query_dirty_since = Some(web_time::Instant::now());
             }
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 self.filter.tag_query = self.tag_query_draft.clone();
@@ -87,8 +87,21 @@ impl App {
             }
             ui.add(egui::TextEdit::singleline(&mut self.filter.name_query)
                 .hint_text("name…").desired_width(f32::INFINITY));
-            ui.add(egui::TextEdit::singleline(&mut self.filter.desc_query)
+            // Sync draft when desc_query is changed externally (view switch, etc.)
+            if self.filter.desc_query != self.desc_query_draft
+                && self.desc_query_dirty_since.is_none()
+            {
+                self.desc_query_draft = self.filter.desc_query.clone();
+            }
+            let desc_r = ui.add(egui::TextEdit::singleline(&mut self.desc_query_draft)
                 .hint_text("description…").desired_width(f32::INFINITY));
+            if desc_r.changed() {
+                self.desc_query_dirty_since = Some(web_time::Instant::now());
+            }
+            if desc_r.lost_focus() {
+                self.filter.desc_query = self.desc_query_draft.clone();
+                self.desc_query_dirty_since = None;
+            }
             ui.horizontal(|ui| {
                 ui.toggle_value(&mut self.filter.show_events, "Events");
                 ui.toggle_value(&mut self.filter.show_connections, "Conn.");
@@ -115,7 +128,11 @@ impl App {
                     ui.horizontal(|ui| {
                         if ui.checkbox(&mut shown, "").changed() { toggle = Some((*sid, shown)); }
                         let is_sel = self.selected_source == Some(*sid);
-                        if ui.selectable_label(is_sel, sname).clicked() {
+                        let r = ui.selectable_label(is_sel, sname);
+                        if is_sel && self.scroll_to_source == Some(*sid) {
+                            r.scroll_to_me(Some(egui::Align::Center));
+                        }
+                        if r.clicked() {
                             self.selected_source = Some(*sid);
                             self.selected = None;
                             self.add_event = None;
@@ -126,21 +143,9 @@ impl App {
                     });
                 }
             });
+            self.scroll_to_source = None;
             if let Some((sid, shown)) = toggle {
-                if shown {
-                    self.all_sources_unchecked = false;
-                    self.filter.source_ids.insert(sid);
-                    if self.sources.iter().all(|s| self.filter.source_ids.contains(&s.id)) {
-                        self.filter.source_ids.clear();
-                    }
-                } else if all_shown {
-                    self.filter.source_ids = self.sources.iter()
-                        .filter(|s| s.id != sid).map(|s| s.id).collect();
-                    self.all_sources_unchecked = self.filter.source_ids.is_empty();
-                } else {
-                    self.filter.source_ids.remove(&sid);
-                    self.all_sources_unchecked = self.filter.source_ids.is_empty();
-                }
+                self.set_source_shown(sid, shown);
             }
             ui.separator();
 
@@ -190,6 +195,7 @@ impl App {
 
             if let Some((is_ctrl, is_shift, idx)) = do_select_ev {
                 let id = all_events[idx].0;
+                self.selected_source = None;
                 if is_ctrl {
                     self.toggle_multi_select(Selected::Event(id));
                 } else if is_shift {
@@ -216,7 +222,6 @@ impl App {
                     self.add_event = None;
                     self.add_conn = None;
                     self.add_source = None;
-                    self.selected_source = None;
                     self.show_views = false;
                 }
             }
@@ -259,6 +264,7 @@ impl App {
 
             if let Some((is_ctrl, is_shift, idx)) = do_select_conn {
                 let id = all_conns[idx].0;
+                self.selected_source = None;
                 if is_ctrl {
                     self.toggle_multi_select(Selected::Connection(id));
                 } else if is_shift {
@@ -285,7 +291,6 @@ impl App {
                     self.add_event = None;
                     self.add_conn = None;
                     self.add_source = None;
-                    self.selected_source = None;
                     self.show_views = false;
                 }
             }
@@ -294,7 +299,39 @@ impl App {
             if !ctx.memory(|m| m.focused().is_some()) {
                 let down = ctx.input(|i| i.key_pressed(egui::Key::ArrowDown));
                 let up   = ctx.input(|i| i.key_pressed(egui::Key::ArrowUp));
-                if down || up {
+                let space = ctx.input(|i| i.key_pressed(egui::Key::Space));
+                if self.selected.is_none() && self.selected_source.is_some() {
+                    // Source list owns Space (toggle visibility) and ↑/↓ while a
+                    // source is selected, so arrows never fall through to Events.
+                    if down || up {
+                        if let Some(cur) = self.selected_source {
+                            if let Some(pos) = sources.iter().position(|(sid, _)| *sid == cur) {
+                                let next = if down { (pos + 1).min(sources.len().saturating_sub(1)) }
+                                           else   { pos.saturating_sub(1) };
+                                if next != pos {
+                                    let next_id = sources[next].0;
+                                    self.selected_source = Some(next_id);
+                                    self.last_selected_source = None;
+                                    self.scroll_to_source = Some(next_id);
+                                    self.selected = None;
+                                    self.extra_selected.clear();
+                                    self.add_event = None;
+                                    self.add_conn = None;
+                                    self.add_source = None;
+                                    self.show_views = false;
+                                }
+                            }
+                        }
+                    }
+                    if space {
+                        if let Some(sid) = self.selected_source {
+                            let all_shown = self.filter.source_ids.is_empty() && !self.all_sources_unchecked;
+                            let shown = all_shown || self.filter.source_ids.contains(&sid);
+                            self.set_source_shown(sid, !shown);
+                        }
+                    }
+                } else if down || up {
+                    self.selected_source = None;
                     match self.selected.clone() {
                         Some(Selected::Event(id)) => {
                             if let Some(pos) = all_events.iter().position(|(eid, ..)| *eid == id) {
@@ -329,5 +366,23 @@ impl App {
                 }
             }
         });
+    }
+
+    fn set_source_shown(&mut self, sid: Uuid, shown: bool) {
+        let all_shown = self.filter.source_ids.is_empty() && !self.all_sources_unchecked;
+        if shown {
+            self.all_sources_unchecked = false;
+            self.filter.source_ids.insert(sid);
+            if self.sources.iter().all(|s| self.filter.source_ids.contains(&s.id)) {
+                self.filter.source_ids.clear();
+            }
+        } else if all_shown {
+            self.filter.source_ids = self.sources.iter()
+                .filter(|s| s.id != sid).map(|s| s.id).collect();
+            self.all_sources_unchecked = self.filter.source_ids.is_empty();
+        } else {
+            self.filter.source_ids.remove(&sid);
+            self.all_sources_unchecked = self.filter.source_ids.is_empty();
+        }
     }
 }

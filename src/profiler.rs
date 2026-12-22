@@ -1,25 +1,34 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Instant;
+use web_time::Instant;
 
 pub struct Profiler {
     sections: HashMap<&'static str, Vec<f64>>, // rolling last 300 samples per section
     frame_times: Vec<f64>,                      // rolling last 300 frame durations (ms)
     frame_start: Option<Instant>,
     total_frames: u64,
+    #[cfg(not(target_arch = "wasm32"))]
     last_dump: Instant,
+    #[cfg(not(target_arch = "wasm32"))]
     dump_path: PathBuf,
 }
 
 impl Profiler {
     pub fn new(dump_path: PathBuf) -> Self {
-        std::fs::create_dir_all(dump_path.parent().unwrap()).ok();
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(parent) = dump_path.parent() {
+            std::fs::create_dir_all(parent).ok();
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = dump_path;
         Self {
             sections: HashMap::new(),
             frame_times: Vec::new(),
             frame_start: None,
             total_frames: 0,
+            #[cfg(not(target_arch = "wasm32"))]
             last_dump: Instant::now(),
+            #[cfg(not(target_arch = "wasm32"))]
             dump_path,
         }
     }
@@ -65,6 +74,10 @@ impl Profiler {
 
     pub fn total_frames(&self) -> u64 { self.total_frames }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn maybe_dump(&mut self) {}
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn maybe_dump(&mut self) {
         if self.last_dump.elapsed().as_secs() < 5 { return; }
         self.last_dump = Instant::now();

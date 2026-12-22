@@ -1,11 +1,13 @@
 use std::collections::HashSet;
+#[cfg(not(target_arch = "wasm32"))]
 use bonsaidb::core::schema::Collection;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Serialize, Deserialize, Collection)]
-#[collection(name = "tags")]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(Collection))]
+#[cfg_attr(not(target_arch = "wasm32"), collection(name = "tags"))]
 pub struct TagDoc {
     pub id: Uuid,
     pub name: String,
@@ -32,7 +34,7 @@ impl TagDoc {
 }
 
 // Embedded in every Event and Connection — not a separate collection.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct InfoPart {
     pub id: Uuid,
     pub name: String,
@@ -54,8 +56,9 @@ impl InfoPart {
 /// before: IDs of events this event must come BEFORE (this → before_id)
 /// after:  IDs of events that must come BEFORE this event (after_id → this)
 /// time:   optional absolute timestamp; displayed in canvas, does not override DAG order yet
-#[derive(Debug, Clone, Serialize, Deserialize, Collection)]
-#[collection(name = "events")]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(Collection))]
+#[cfg_attr(not(target_arch = "wasm32"), collection(name = "events"))]
 pub struct EventDoc {
     pub info: InfoPart,
     #[serde(default)]
@@ -89,8 +92,9 @@ impl EventDoc {
 fn default_conn_color() -> [u8; 3] { [100, 180, 255] }
 
 /// Dynamic connection type — user defines these in the DB.
-#[derive(Debug, Clone, Serialize, Deserialize, Collection)]
-#[collection(name = "connection-types")]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(Collection))]
+#[cfg_attr(not(target_arch = "wasm32"), collection(name = "connection-types"))]
 pub struct ConnectionTypeDoc {
     pub id: Uuid,
     pub name: String,
@@ -104,8 +108,9 @@ impl ConnectionTypeDoc {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Collection)]
-#[collection(name = "connections")]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(Collection))]
+#[cfg_attr(not(target_arch = "wasm32"), collection(name = "connections"))]
 pub struct ConnectionDoc {
     pub info: InfoPart,
     pub events: HashSet<Uuid>,
@@ -120,8 +125,9 @@ impl ConnectionDoc {
 
 /// Source — represents a data origin (local editing, RSS, etc.).
 /// update_fn is not serialized; concrete sources implement it in code.
-#[derive(Debug, Clone, Serialize, Deserialize, Collection)]
-#[collection(name = "sources")]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(Collection))]
+#[cfg_attr(not(target_arch = "wasm32"), collection(name = "sources"))]
 pub struct SourceDoc {
     pub id: Uuid,
     pub name: String,
@@ -167,8 +173,9 @@ impl FilterState {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Collection)]
-#[collection(name = "saved-views")]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(Collection))]
+#[cfg_attr(not(target_arch = "wasm32"), collection(name = "saved-views"))]
 pub struct SavedViewDoc {
     pub id: Uuid,
     pub name: String,
