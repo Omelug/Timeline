@@ -1,7 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use chrono::Timelike;
 use egui::{CentralPanel, Color32, FontId, ScrollArea, SidePanel, TopBottomPanel};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use egui_extras::DatePickerButton;
@@ -27,6 +26,7 @@ mod canvas;
 mod connections;
 mod graph_layout;
 mod navbar;
+mod picker;
 #[cfg(not(target_arch = "wasm32"))]
 mod plugins_panel;
 mod right_panel;
@@ -346,7 +346,7 @@ pub struct App {
         )>,
     >,
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) proxy_cache_stats: std::collections::HashMap<String, crate::proxy::SourceStats>,
+    pub(super) proxy_cache_stats: HashMap<String, crate::proxy::SourceStats>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) app_settings: AppSettings,
     pub(super) right_panel_width: f32,
@@ -1080,29 +1080,61 @@ impl App {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    fn ensure_source(&mut self, source_name: &str, source_id: &str) -> Uuid {
+        if let Some(source) = self
+            .sources
+            .iter()
+            .find(|s| s.source_id.as_deref() == Some(source_id))
+        {
+            return source.id;
+        }
+        let source = SourceDoc {
+            id: Uuid::new_v4(),
+            name: source_name.to_string(),
+            source_id: Some(source_id.to_string()),
+            last_synced: None,
+            default_folder: None,
+            tags: HashSet::new(),
+        };
+        let id = source.id;
+        self.store.save_source(&source);
+        id
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn insert_import_tags(&mut self, tags: &mut HashSet<Uuid>, tag_paths: &[String]) {
+        for tag_path in tag_paths {
+            let tid = self.find_or_create_tag_unordered(tag_path);
+            if tid != Uuid::nil() {
+                tags.insert(tid);
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn save_import_connection(
+        &mut self,
+        ci: &crate::plugin::ConnectionImport,
+        type_id: Uuid,
+        name_to_uuid: &HashMap<String, Uuid>,
+    ) {
+        let mut conn = ConnectionDoc::new(ci.name.clone(), type_id);
+        self.insert_import_tags(&mut conn.info.tags, &ci.tags);
+        for ev_name in &ci.event_names {
+            if let Some(&uid) = name_to_uuid.get(ev_name) {
+                conn.events.insert(uid);
+            }
+        }
+        self.store.save_connection(&conn);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn import_from_plugin(
         &mut self,
         data: ImportData,
         plugin_id: Option<&str>,
     ) -> (usize, usize) {
-        let source_doc = self
-            .sources
-            .iter()
-            .find(|s| s.source_id.as_deref() == Some(&data.source_id))
-            .cloned()
-            .unwrap_or_else(|| {
-                let s = SourceDoc {
-                    id: Uuid::new_v4(),
-                    name: data.source_name.clone(),
-                    source_id: Some(data.source_id.clone()),
-                    last_synced: None,
-                    default_folder: None,
-                    tags: HashSet::new(),
-                };
-                let copy = s.clone();
-                self.store.save_source(&s);
-                copy
-            });
+        let source_id = self.ensure_source(&data.source_name, &data.source_id);
 
         let now = chrono::Utc::now();
         let plugin_tag =
@@ -1112,7 +1144,7 @@ impl App {
             .store
             .load_sources()
             .into_iter()
-            .find(|s| s.id == source_doc.id)
+            .find(|s| s.id == source_id)
         {
             doc.last_synced = Some(now);
             if let Some(tid) = plugin_tag {
@@ -1127,20 +1159,15 @@ impl App {
         let existing_ids: HashMap<String, Uuid> = self
             .events
             .iter()
-            .filter(|e| e.sources.contains(&source_doc.id))
+            .filter(|e| e.sources.contains(&source_id))
             .map(|e| (e.info.name.clone(), e.info.id))
             .collect();
 
         let mut name_to_uuid: HashMap<String, Uuid> = HashMap::new();
         let mut events_added = 0;
         for ev_import in data.events {
-            let mut tags_set = std::collections::HashSet::new();
-            for tag_path in &ev_import.tags {
-                let tid = self.find_or_create_tag_unordered(tag_path);
-                if tid != Uuid::nil() {
-                    tags_set.insert(tid);
-                }
-            }
+            let mut tags_set = HashSet::new();
+            self.insert_import_tags(&mut tags_set, &ev_import.tags);
             if let Some(&uid) = existing_ids.get(&ev_import.name) {
                 name_to_uuid.insert(ev_import.name, uid);
                 if let Some(mut ev) = self.store.load_events().into_iter().find(|e| e.info.id == uid) {
@@ -1150,7 +1177,7 @@ impl App {
                     self.store.save_event(&ev);
                 }
             } else {
-                let mut ev = EventDoc::new(ev_import.name.clone(), source_doc.id);
+                let mut ev = EventDoc::new(ev_import.name.clone(), source_id);
                 ev.time = ev_import.time;
                 ev.info.description = ev_import.description;
                 ev.info.tags = tags_set;
@@ -1162,20 +1189,8 @@ impl App {
 
         let mut connections_added = 0;
         if let Some(ct) = self.conn_types.first().cloned() {
-            for ci in data.connections {
-                let mut conn = ConnectionDoc::new(ci.name, ct.id);
-                for tag_path in &ci.tags {
-                    let tid = self.find_or_create_tag_unordered(tag_path);
-                    if tid != Uuid::nil() {
-                        conn.info.tags.insert(tid);
-                    }
-                }
-                for ev_name in &ci.event_names {
-                    if let Some(&uid) = name_to_uuid.get(ev_name) {
-                        conn.events.insert(uid);
-                    }
-                }
-                self.store.save_connection(&conn);
+            for ci in &data.connections {
+                self.save_import_connection(ci, ct.id, &name_to_uuid);
                 connections_added += 1;
             }
         }
@@ -1198,35 +1213,13 @@ impl App {
         let mut events_added = 0;
 
         for data in &all_data {
-            let existing = self
-                .sources
-                .iter()
-                .find(|s| s.source_id.as_deref() == Some(&data.source_id))
-                .map(|s| s.id);
-            let source_id = existing.unwrap_or_else(|| {
-                let s = SourceDoc {
-                    id: Uuid::new_v4(),
-                    name: data.source_name.clone(),
-                    source_id: Some(data.source_id.clone()),
-                    last_synced: None,
-                    default_folder: None,
-                    tags: HashSet::new(),
-                };
-                let id = s.id;
-                self.store.save_source(&s);
-                id
-            });
+            let source_id = self.ensure_source(&data.source_name, &data.source_id);
             source_ids.push(source_id);
 
             for ev in &data.events {
                 let mut doc = EventDoc::new(ev.name.clone(), source_id);
                 doc.time = ev.time;
-                for tag_path in &ev.tags {
-                    let tid = self.find_or_create_tag_unordered(tag_path); // internally calls reload
-                    if tid != Uuid::nil() {
-                        doc.info.tags.insert(tid);
-                    }
-                }
+                self.insert_import_tags(&mut doc.info.tags, &ev.tags);
                 name_to_uuid.insert(ev.name.clone(), doc.info.id);
                 self.store.save_event(&doc);
                 events_added += 1;
@@ -1250,19 +1243,7 @@ impl App {
         if let Some(ct) = self.conn_types.first().cloned() {
             for data in &all_data {
                 for ci in &data.connections {
-                    let mut conn = ConnectionDoc::new(ci.name.clone(), ct.id);
-                    for tag_path in &ci.tags {
-                        let tid = self.find_or_create_tag_unordered(tag_path);
-                        if tid != Uuid::nil() {
-                            conn.info.tags.insert(tid);
-                        }
-                    }
-                    for ev_name in &ci.event_names {
-                        if let Some(&uid) = name_to_uuid.get(ev_name) {
-                            conn.events.insert(uid);
-                        }
-                    }
-                    self.store.save_connection(&conn);
+                    self.save_import_connection(ci, ct.id, &name_to_uuid);
                     connections_added += 1;
                 }
             }
@@ -1426,18 +1407,6 @@ impl App {
 // ── eframe::App ───────────────────────────────────────────────────────────────
 
 impl eframe::App for App {
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            if self.app_settings.restart_workers_on_startup {
-                self.save_active_workers();
-            } else {
-                // clean up stale file
-                std::fs::remove_file(self.project_path.join("active_workers.json")).ok();
-            }
-        }
-    }
-
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.profiler.begin_frame();
         // Poll worker status updates and drain import queue every frame
@@ -1605,6 +1574,18 @@ impl eframe::App for App {
         self.profiler.end_frame();
         self.profiler.maybe_dump();
     }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.app_settings.restart_workers_on_startup {
+                self.save_active_workers();
+            } else {
+                // clean up stale file
+                std::fs::remove_file(self.project_path.join("active_workers.json")).ok();
+            }
+        }
+    }
 }
 
 // ── Profiler window ───────────────────────────────────────────────────────────
@@ -1639,9 +1620,9 @@ impl App {
                         for (name, avg, max) in &stats {
                             let hot = *avg > 5.0;
                             let color = if hot {
-                                egui::Color32::from_rgb(220, 100, 60)
+                                Color32::from_rgb(220, 100, 60)
                             } else {
-                                egui::Color32::WHITE
+                                Color32::WHITE
                             };
                             ui.label(egui::RichText::new(*name).monospace().small());
                             ui.label(

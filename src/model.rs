@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::HashSet;
 #[cfg(not(target_arch = "wasm32"))]
 use bonsaidb::core::schema::Collection;
@@ -86,6 +87,17 @@ impl EventDoc {
 
     pub fn is_unplaced(&self) -> bool {
         self.before.is_empty() && self.after.is_empty()
+    }
+}
+
+/// Display order used by the canvas/navbar: newest timed events first,
+/// timeless events last sorted by name.
+pub fn event_display_order(a: &EventDoc, b: &EventDoc) -> Ordering {
+    match (a.time, b.time) {
+        (Some(ta), Some(tb)) => tb.cmp(&ta).then(a.info.id.cmp(&b.info.id)),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => a.info.name.cmp(&b.info.name),
     }
 }
 

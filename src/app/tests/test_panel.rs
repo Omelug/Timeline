@@ -53,16 +53,16 @@ impl App {
                 ScrollArea::vertical().max_height(220.0).id_salt("test_steps").show(ui, |ui| {
                     for (i, step) in scenario.steps.iter().enumerate() {
                         let (icon, color) = match results.get(i).and_then(|r| r.as_ref()) {
-                            Some(Ok(())) => ("✓", egui::Color32::from_rgb(80, 200, 80)),
-                            Some(Err(_)) => ("✗", egui::Color32::from_rgb(220, 60, 60)),
-                            None if i == step_idx => ("▶", egui::Color32::from_rgb(200, 180, 80)),
+                            Some(Ok(())) => ("✓", Color32::from_rgb(80, 200, 80)),
+                            Some(Err(_)) => ("✗", Color32::from_rgb(220, 60, 60)),
+                            None if i == step_idx => ("▶", Color32::from_rgb(200, 180, 80)),
                             None => ("○", ui.visuals().weak_text_color()),
                         };
                         ui.label(egui::RichText::new(format!("{icon}  {}", step.label)).color(color));
                         if let Some(Some(Err(msg))) = results.get(i) {
                             ui.indent("err", |ui| {
                                 ui.label(egui::RichText::new(msg).small()
-                                    .color(egui::Color32::from_rgb(220, 60, 60)));
+                                    .color(Color32::from_rgb(220, 60, 60)));
                             });
                         }
                     }
@@ -82,7 +82,7 @@ impl App {
 
                 if done && !has_failure {
                     ui.label(egui::RichText::new("All steps passed!")
-                        .color(egui::Color32::from_rgb(80, 200, 80)));
+                        .color(Color32::from_rgb(80, 200, 80)));
                 }
             });
 

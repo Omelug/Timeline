@@ -29,11 +29,11 @@ impl App {
                         ui.horizontal(|ui| {
                             // Status badge
                             let (color, label) = match &info.status {
-                                WorkerStatus::Running        => (egui::Color32::from_rgb(80, 200, 80), "▶ Running".to_string()),
-                                WorkerStatus::Paused(reason) => (egui::Color32::YELLOW, format!("⏸ Paused: {reason}")),
-                                WorkerStatus::Done           => (egui::Color32::GRAY, "✓ Done".to_string()),
-                                WorkerStatus::Cancelled      => (egui::Color32::DARK_GRAY, "✖ Cancelled".to_string()),
-                                WorkerStatus::Error(_)       => (egui::Color32::from_rgb(220, 80, 80), "✖ Error".to_string()),
+                                WorkerStatus::Running        => (Color32::from_rgb(80, 200, 80), "▶ Running".to_string()),
+                                WorkerStatus::Paused(reason) => (Color32::YELLOW, format!("⏸ Paused: {reason}")),
+                                WorkerStatus::Done           => (Color32::GRAY, "✓ Done".to_string()),
+                                WorkerStatus::Cancelled      => (Color32::DARK_GRAY, "✖ Cancelled".to_string()),
+                                WorkerStatus::Error(_)       => (Color32::from_rgb(220, 80, 80), "✖ Error".to_string()),
                             };
                             ui.label(egui::RichText::new(&label).color(color).small().strong());
 
@@ -81,7 +81,7 @@ impl App {
                             )
                             .id_salt(info.id)
                             .show(ui, |ui| {
-                                egui::ScrollArea::vertical()
+                                ScrollArea::vertical()
                                     .max_height(160.0)
                                     .stick_to_bottom(true)
                                     .id_salt(("log", info.id))

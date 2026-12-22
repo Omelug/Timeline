@@ -9,14 +9,7 @@ impl App {
         {
             let mut indices: Vec<usize> = (0..self.events.len()).collect();
             indices.sort_unstable_by(|&a, &b| {
-                let ea = &self.events[a];
-                let eb = &self.events[b];
-                match (ea.time, eb.time) {
-                    (Some(ta), Some(tb)) => tb.cmp(&ta).then(ea.info.id.cmp(&eb.info.id)),
-                    (Some(_), None)      => std::cmp::Ordering::Less,
-                    (None, Some(_))      => std::cmp::Ordering::Greater,
-                    (None, None)         => ea.info.name.cmp(&eb.info.name),
-                }
+                event_display_order(&self.events[a], &self.events[b])
             });
 
             let tag_by_id: HashMap<Uuid, &TagDoc> = self.tags.iter().map(|t| (t.id, t)).collect();
@@ -36,7 +29,7 @@ impl App {
                 })
                 .collect();
 
-            let visible_ev_ids: std::collections::HashSet<Uuid> =
+            let visible_ev_ids: HashSet<Uuid> =
                 self.navbar_cache_events.iter().map(|(id, ..)| *id).collect();
 
             self.navbar_cache_conns = {
@@ -179,11 +172,11 @@ impl App {
                         let prefix = if *is_unplaced { "○ " } else { "● " };
                         let mut rich = egui::RichText::new(format!("{prefix}{name}"));
                         if *is_conflict {
-                            rich = rich.background_color(egui::Color32::from_rgb(180, 40, 40))
-                                       .color(egui::Color32::WHITE);
+                            rich = rich.background_color(Color32::from_rgb(180, 40, 40))
+                                       .color(Color32::WHITE);
                         } else {
-                            if let Some(c) = bg { rich = rich.background_color(egui::Color32::from_rgb(c[0], c[1], c[2])); }
-                            if let Some(c) = tc { rich = rich.color(egui::Color32::from_rgb(c[0], c[1], c[2])); }
+                            if let Some(c) = bg { rich = rich.background_color(Color32::from_rgb(c[0], c[1], c[2])); }
+                            if let Some(c) = tc { rich = rich.color(Color32::from_rgb(c[0], c[1], c[2])); }
                         }
                         let sel = self.selected == Some(Selected::Event(*id))
                                || self.extra_selected.contains(&Selected::Event(*id));

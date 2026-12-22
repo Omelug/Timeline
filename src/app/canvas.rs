@@ -44,12 +44,7 @@ impl App {
             .enumerate()
             .filter(|(_, e)| e.time.is_some() && event_visible(e, &self.tags, &self.filter))
             .collect();
-        sorted.sort_unstable_by(|(_, a), (_, b)| match (a.time, b.time) {
-            (Some(ta), Some(tb)) => tb.cmp(&ta).then(a.info.id.cmp(&b.info.id)),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => a.info.name.cmp(&b.info.name),
-        });
+        sorted.sort_unstable_by(|(_, a), (_, b)| event_display_order(a, b));
         self.timeline_cache_ids = sorted.iter().map(|(_, e)| e.info.id).collect();
         self.timeline_cache_event_indices = sorted.iter().map(|(i, _)| *i).collect();
         self.timeline_cache_event_row = self

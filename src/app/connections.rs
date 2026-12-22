@@ -17,7 +17,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut self.add_conn_type_name)
                     .hint_text("New type name…").desired_width(160.0));
-                let mut add_c = egui::Color32::from_rgb(
+                let mut add_c = Color32::from_rgb(
                     self.add_conn_type_color[0],
                     self.add_conn_type_color[1],
                     self.add_conn_type_color[2],
@@ -51,7 +51,7 @@ impl App {
                 let is_sel = self.conn_type_panel_sel.is_sel(ct.id);
                 ui.horizontal(|ui| {
                     let c = ct.color;
-                    ui.colored_label(egui::Color32::from_rgb(c[0], c[1], c[2]), "■");
+                    ui.colored_label(Color32::from_rgb(c[0], c[1], c[2]), "■");
                     if ui.selectable_label(is_sel, &ct.name).clicked() {
                         self.conn_type_panel_sel.click(ct.id, ctrl, shift, &ordered_ids);
                     }
@@ -70,7 +70,7 @@ impl App {
                         });
                         ui.horizontal(|ui| {
                             ui.label("Color:");
-                            let mut c32 = egui::Color32::from_rgb(
+                            let mut c32 = Color32::from_rgb(
                                 self.conn_type_edit_color[0],
                                 self.conn_type_edit_color[1],
                                 self.conn_type_edit_color[2],

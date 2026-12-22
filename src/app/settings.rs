@@ -75,7 +75,7 @@ impl App {
                             let is_capturing = self.settings_capturing.as_deref() == Some(action_key);
                             if is_capturing {
                                 ui.label(egui::RichText::new("press a key…").italics()
-                                    .color(egui::Color32::from_rgb(200, 180, 80)));
+                                    .color(Color32::from_rgb(200, 180, 80)));
                                 if ui.small_button("Cancel").clicked() {
                                     self.settings_capturing = None;
                                 }
@@ -91,7 +91,7 @@ impl App {
 
                 ui.add_space(8.0);
                 if ui.button("Reset to defaults").clicked() {
-                    self.keybinds = crate::keybinds::KeybindsConfig::default();
+                    self.keybinds = KeybindsConfig::default();
                     self.save_keybinds();
                 }
 

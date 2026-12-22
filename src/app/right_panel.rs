@@ -1,8 +1,22 @@
 use super::*;
+use super::picker::{create_cancel_buttons, pair_picker, sorted_event_choices, tag_editor, FormAction};
+use chrono::Timelike;
 
 fn link_regex() -> &'static regex::Regex {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    RE.get_or_init(|| regex::Regex::new(r"\[([^\]]+)\]\((event|tag)://([^\)]+)\)").unwrap())
+    RE.get_or_init(|| regex::Regex::new(r"\[([^]]+)]\((event|tag)://([^)]+)\)").unwrap())
+}
+
+fn editor_action_buttons(
+    ui: &mut egui::Ui,
+    id: Uuid,
+    do_save: &mut Option<Uuid>,
+    do_delete: &mut Option<Uuid>,
+) {
+    ui.horizontal(|ui| {
+        if ui.button("Save").clicked() { *do_save = Some(id); }
+        if ui.button("🗑 Delete").clicked() { *do_delete = Some(id); }
+    });
 }
 
 impl App {
@@ -109,23 +123,18 @@ impl App {
                     ui.text_edit_multiline(&mut state.description);
                     ui.separator();
                     let save_kb = self.keybinds.save.clone();
-                    ui.horizontal(|ui| {
-                        let create = ui.button("Create").clicked()
-                            || (ui.input(|i| save_kb.matches(i)) && !state.name.is_empty());
-                        if create && !state.name.is_empty() { do_create_event = true; }
-                        if ui.button("Cancel").clicked() { do_cancel = true; }
-                    });
+                    match create_cancel_buttons(ui, &save_kb, !state.name.is_empty()) {
+                        Some(FormAction::Create) => do_create_event = true,
+                        Some(FormAction::Cancel) => do_cancel = true,
+                        None => {}
+                    }
 
                 } else if self.add_conn.is_some() {
                     ui.heading("Add Connection");
                     ui.separator();
 
                     let conn_types = self.conn_types.clone();
-                    let all_events: Vec<(Uuid, String)> = {
-                        let mut evs: Vec<&EventDoc> = self.events.iter().collect();
-                        evs.sort_by_key(|e| (e.time.is_none(), e.time));
-                        evs.iter().map(|e| (e.info.id, e.info.name.clone())).collect()
-                    };
+                    let all_events = sorted_event_choices(&self.events, None);
 
                     let state = self.add_conn.as_mut().unwrap();
                     ui.label("Name:");
@@ -148,53 +157,33 @@ impl App {
                             if ui.small_button("-").clicked() { state.event_ids.remove(eid); }
                         });
                     }
-                    let q = state.event_search.to_lowercase();
-                    let avail: Vec<_> = all_events.iter()
-                        .filter(|(eid, n)| !state.event_ids.contains(eid) && (q.is_empty() || n.to_lowercase().contains(&q)))
+                    let candidates: Vec<(Uuid, String)> = all_events
+                        .iter()
+                        .filter(|(eid, _)| !state.event_ids.contains(eid))
+                        .cloned()
                         .collect();
-                    let no_match = !q.is_empty() && avail.is_empty();
-                    let fill = if no_match { egui::Color32::from_rgba_unmultiplied(180, 0, 0, 80) } else { egui::Color32::TRANSPARENT };
-                    let te = egui::Frame::none().fill(fill).show(ui, |ui| {
-                        ui.add(egui::TextEdit::singleline(&mut state.event_search)
-                            .hint_text("search events…").desired_width(180.0))
-                    }).inner;
-                    if te.changed() { state.ev_cursor = None; }
-                    if te.has_focus() && !avail.is_empty() {
-                        let n = avail.len();
-                        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
-                            state.ev_cursor = Some(state.ev_cursor.map_or(0, |c| (c+1).min(n-1)));
-                        }
-                        if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
-                            state.ev_cursor = Some(state.ev_cursor.map_or(0, |c| c.saturating_sub(1)));
-                        }
-                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            if let Some((eid, _)) = state.ev_cursor.and_then(|c| avail.get(c)) {
-                                state.event_ids.insert(*eid);
-                                state.ev_cursor = None;
-                            }
-                        }
+                    if let Some(chosen) = pair_picker(
+                        ui,
+                        &mut state.event_search,
+                        &mut state.ev_cursor,
+                        "search events…",
+                        "add_conn_ev_list",
+                        120.0,
+                        &candidates,
+                    ) {
+                        state.event_ids.insert(chosen);
                     }
-                    let cur = state.ev_cursor;
-                    egui::ScrollArea::vertical().max_height(120.0).id_salt("add_conn_ev_list").show(ui, |ui| {
-                        for (i, (eid, ename)) in avail.iter().enumerate() {
-                            let eid = *eid;
-                            if ui.selectable_label(cur == Some(i), ename.as_str()).clicked() {
-                                state.event_ids.insert(eid);
-                                state.ev_cursor = None;
-                            }
-                        }
-                    });
                     ui.separator();
                     ui.label("Description (markdown):");
                     ui.text_edit_multiline(&mut state.description);
                     ui.separator();
                     let save_kb = self.keybinds.save.clone();
-                    ui.horizontal(|ui| {
-                        let create = ui.button("Create").clicked()
-                            || (ui.input(|i| save_kb.matches(i)) && !state.name.is_empty() && state.type_id.is_some());
-                        if create && !state.name.is_empty() && state.type_id.is_some() { do_create_conn = true; }
-                        if ui.button("Cancel").clicked() { do_cancel = true; }
-                    });
+                    let can_create = !state.name.is_empty() && state.type_id.is_some();
+                    match create_cancel_buttons(ui, &save_kb, can_create) {
+                        Some(FormAction::Create) => do_create_conn = true,
+                        Some(FormAction::Cancel) => do_cancel = true,
+                        None => {}
+                    }
 
                 } else if self.show_views {
                     ui.heading("Views");
@@ -348,10 +337,7 @@ impl App {
             });
             if ctx.input(|i| self.keybinds.save.matches(i))   { *do_save = Some(id); }
             if ctx.input(|i| self.keybinds.delete.matches(i)) { *do_delete = Some(id); }
-            ui.horizontal(|ui| {
-                if ui.button("Save").clicked() { *do_save = Some(id); }
-                if ui.button("🗑 Delete").clicked() { *do_delete = Some(id); }
-            });
+            editor_action_buttons(ui, id, do_save, do_delete);
             ui.separator();
 
             ui.collapsing("📡 Sources", |ui| {
@@ -367,38 +353,21 @@ impl App {
                         }
                     });
                 }
-                let q = self.event_source_search.to_lowercase();
-                let avail: Vec<_> = all_srcs.iter()
-                    .filter(|s| !e.sources.contains(&s.id) && (q.is_empty() || s.name.to_lowercase().contains(&q)))
+                let candidates: Vec<(Uuid, String)> = all_srcs
+                    .iter()
+                    .filter(|s| !e.sources.contains(&s.id))
+                    .map(|s| (s.id, s.name.clone()))
                     .collect();
-                let no_match = !q.is_empty() && avail.is_empty();
-                let fill = if no_match { egui::Color32::from_rgba_unmultiplied(180, 0, 0, 80) } else { egui::Color32::TRANSPARENT };
-                let te = egui::Frame::none().fill(fill).show(ui, |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.event_source_search)
-                        .hint_text("search sources…").desired_width(180.0))
-                }).inner;
-                if te.changed() { self.ev_src_cursor = None; }
-                if te.has_focus() && !avail.is_empty() {
-                    let n = avail.len();
-                    if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
-                        self.ev_src_cursor = Some(self.ev_src_cursor.map_or(0, |c| (c+1).min(n-1)));
-                    }
-                    if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
-                        self.ev_src_cursor = Some(self.ev_src_cursor.map_or(0, |c| c.saturating_sub(1)));
-                    }
-                    if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        if let Some(src) = self.ev_src_cursor.and_then(|c| avail.get(c)) {
-                            *do_add_source = Some((id, src.id));
-                            self.ev_src_cursor = None;
-                        }
-                    }
-                }
-                let cur = self.ev_src_cursor;
-                for (i, src) in avail.iter().enumerate() {
-                    if ui.selectable_label(cur == Some(i), &src.name).clicked() {
-                        *do_add_source = Some((id, src.id));
-                        self.ev_src_cursor = None;
-                    }
+                if let Some(sid) = pair_picker(
+                    ui,
+                    &mut self.event_source_search,
+                    &mut self.ev_src_cursor,
+                    "search sources…",
+                    "event_source_picker",
+                    80.0,
+                    &candidates,
+                ) {
+                    *do_add_source = Some((id, sid));
                 }
             });
 
@@ -424,11 +393,7 @@ impl App {
             });
 
             ui.collapsing("🔗 Ordering", |ui| {
-                let all_other: Vec<(Uuid, String)> = {
-                    let mut evs: Vec<&EventDoc> = self.events.iter().filter(|ev| ev.info.id != id).collect();
-                    evs.sort_by_key(|e| (e.time.is_none(), e.time));
-                    evs.iter().map(|ev| (ev.info.id, ev.info.name.clone())).collect()
-                };
+                let all_other = sorted_event_choices(&self.events, Some(id));
 
                 ui.label(egui::RichText::new("Comes after:").strong());
                 let after_ids: Vec<Uuid> = e.after.iter().copied().collect();
@@ -440,38 +405,22 @@ impl App {
                     });
                 }
                 {
-                    let q = self.after_search.to_lowercase();
-                    let avail: Vec<_> = all_other.iter()
-                        .filter(|(eid, n)| !e.after.contains(eid) && (q.is_empty() || n.to_lowercase().contains(&q)))
+                    let candidates: Vec<(Uuid, String)> = all_other
+                        .iter()
+                        .filter(|(eid, _)| !e.after.contains(eid))
+                        .cloned()
                         .collect();
-                    let no_match = !q.is_empty() && avail.is_empty();
-                    let fill = if no_match { egui::Color32::from_rgba_unmultiplied(180, 0, 0, 80) } else { egui::Color32::TRANSPARENT };
-                    let te = egui::Frame::none().fill(fill).show(ui, |ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.after_search).hint_text("search events…").desired_width(180.0))
-                    }).inner;
-                    if te.changed() { self.after_cursor = None; }
-                    if te.has_focus() && !avail.is_empty() {
-                        let n = avail.len();
-                        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) { self.after_cursor = Some(self.after_cursor.map_or(0, |c| (c+1).min(n-1))); }
-                        if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) { self.after_cursor = Some(self.after_cursor.map_or(0, |c| c.saturating_sub(1))); }
-                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            if let Some((eid, _)) = self.after_cursor.and_then(|c| avail.get(c)) {
-                                let eid = *eid;
-                                self.update_event(id, |ev| { ev.after.insert(eid); });
-                                self.after_cursor = None;
-                            }
-                        }
+                    if let Some(eid) = pair_picker(
+                        ui,
+                        &mut self.after_search,
+                        &mut self.after_cursor,
+                        "search events…",
+                        "after_list",
+                        80.0,
+                        &candidates,
+                    ) {
+                        self.update_event(id, |ev| { ev.after.insert(eid); });
                     }
-                    let cur = self.after_cursor;
-                    egui::ScrollArea::vertical().max_height(80.0).id_salt("after_list").show(ui, |ui| {
-                        for (i, (eid, en)) in avail.iter().enumerate() {
-                            let eid = *eid;
-                            if ui.selectable_label(cur == Some(i), en.as_str()).clicked() {
-                                self.update_event(id, |ev| { ev.after.insert(eid); });
-                                self.after_cursor = None;
-                            }
-                        }
-                    });
                 }
 
                 ui.add_space(4.0);
@@ -485,98 +434,40 @@ impl App {
                     });
                 }
                 {
-                    let q = self.before_search.to_lowercase();
-                    let avail: Vec<_> = all_other.iter()
-                        .filter(|(eid, n)| !e.before.contains(eid) && (q.is_empty() || n.to_lowercase().contains(&q)))
+                    let candidates: Vec<(Uuid, String)> = all_other
+                        .iter()
+                        .filter(|(eid, _)| !e.before.contains(eid))
+                        .cloned()
                         .collect();
-                    let no_match = !q.is_empty() && avail.is_empty();
-                    let fill = if no_match { egui::Color32::from_rgba_unmultiplied(180, 0, 0, 80) } else { egui::Color32::TRANSPARENT };
-                    let te = egui::Frame::none().fill(fill).show(ui, |ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.before_search).hint_text("search events…").desired_width(180.0))
-                    }).inner;
-                    if te.changed() { self.before_cursor = None; }
-                    if te.has_focus() && !avail.is_empty() {
-                        let n = avail.len();
-                        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) { self.before_cursor = Some(self.before_cursor.map_or(0, |c| (c+1).min(n-1))); }
-                        if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) { self.before_cursor = Some(self.before_cursor.map_or(0, |c| c.saturating_sub(1))); }
-                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            if let Some((eid, _)) = self.before_cursor.and_then(|c| avail.get(c)) {
-                                let eid = *eid;
-                                self.update_event(id, |ev| { ev.before.insert(eid); });
-                                self.before_cursor = None;
-                            }
-                        }
+                    if let Some(eid) = pair_picker(
+                        ui,
+                        &mut self.before_search,
+                        &mut self.before_cursor,
+                        "search events…",
+                        "before_list",
+                        80.0,
+                        &candidates,
+                    ) {
+                        self.update_event(id, |ev| { ev.before.insert(eid); });
                     }
-                    let cur = self.before_cursor;
-                    egui::ScrollArea::vertical().max_height(80.0).id_salt("before_list").show(ui, |ui| {
-                        for (i, (eid, en)) in avail.iter().enumerate() {
-                            let eid = *eid;
-                            if ui.selectable_label(cur == Some(i), en.as_str()).clicked() {
-                                self.update_event(id, |ev| { ev.before.insert(eid); });
-                                self.before_cursor = None;
-                            }
-                        }
-                    });
                 }
             });
 
             ui.collapsing("🏷 Tags", |ui| {
                 let all_tags = self.tags.clone();
-                let mut tag_display: Vec<(Uuid, String)> = e.info.tags.iter().copied()
-                    .filter_map(|tid| all_tags.iter().find(|t| t.id == tid)
-                        .map(|t| (tid, t.full_name(&all_tags))))
-                    .collect();
-                tag_display.sort_by(|a, b| a.1.cmp(&b.1));
-                for (tid, tname) in &tag_display {
-                    ui.horizontal(|ui| {
-                        ui.label(tname);
-                        if ui.small_button("-").clicked() {
-                            self.update_event(id, |ev| { ev.info.tags.remove(tid); });
-                        }
-                    });
+                let res = tag_editor(
+                    ui,
+                    &e.info.tags,
+                    &all_tags,
+                    &mut self.edit_tag_input,
+                    &mut self.tag_input_cursor,
+                    "tag_suggest_ev",
+                );
+                if let Some(tid) = res.remove {
+                    self.update_event(id, |ev| { ev.info.tags.remove(&tid); });
                 }
-                let (te, btn_clicked) = ui.horizontal(|ui| {
-                    let te = ui.add(egui::TextEdit::singleline(&mut self.edit_tag_input)
-                        .hint_text("tag or a::b::c").desired_width(140.0));
-                    (te, ui.small_button("+").clicked())
-                }).inner;
-                if te.changed() { self.tag_input_cursor = None; }
-                let suggestions: Vec<String> = if !self.edit_tag_input.is_empty() {
-                    let q = self.edit_tag_input.to_lowercase();
-                    all_tags.iter()
-                        .filter(|t| !e.info.tags.contains(&t.id) && t.full_name(&all_tags).to_lowercase().contains(&q))
-                        .map(|t| t.full_name(&all_tags)).collect()
-                } else { vec![] };
-                let n = suggestions.len();
-                if self.tag_input_cursor.is_some_and(|c| c >= n) { self.tag_input_cursor = None; }
-                if te.has_focus() && n > 0 {
-                    if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
-                        self.tag_input_cursor = Some(self.tag_input_cursor.map_or(0, |c| (c+1).min(n-1)));
-                    }
-                    if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
-                        self.tag_input_cursor = Some(self.tag_input_cursor.map_or(0, |c| c.saturating_sub(1)));
-                    }
-                }
-                let enter = te.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if (enter || btn_clicked) && !self.edit_tag_input.is_empty() {
-                    let chosen = self.tag_input_cursor
-                        .and_then(|c| suggestions.get(c).cloned())
-                        .unwrap_or_else(|| std::mem::take(&mut self.edit_tag_input));
-                    self.edit_tag_input.clear();
-                    self.tag_input_cursor = None;
+                if let Some(chosen) = res.add {
                     *do_add_tag = Some((id, chosen));
-                }
-                if n > 0 {
-                    let cur = self.tag_input_cursor;
-                    egui::ScrollArea::vertical().max_height(80.0).id_salt("tag_suggest_ev").show(ui, |ui| {
-                        for (i, fname) in suggestions.iter().enumerate() {
-                            if ui.selectable_label(cur == Some(i), fname.as_str()).clicked() {
-                                *do_add_tag = Some((id, fname.clone()));
-                                self.edit_tag_input.clear();
-                                self.tag_input_cursor = None;
-                            }
-                        }
-                    });
                 }
             });
 
@@ -611,18 +502,11 @@ impl App {
             });
             if ctx.input(|i| self.keybinds.save.matches(i))   { *do_save = Some(id); }
             if ctx.input(|i| self.keybinds.delete.matches(i)) { *do_delete = Some(id); }
-            ui.horizontal(|ui| {
-                if ui.button("Save").clicked() { *do_save = Some(id); }
-                if ui.button("🗑 Delete").clicked() { *do_delete = Some(id); }
-            });
+            editor_action_buttons(ui, id, do_save, do_delete);
 
             ui.separator();
             ui.label(egui::RichText::new("Events in connection:").strong());
-            let all_events: Vec<(Uuid, String)> = {
-                let mut evs: Vec<&EventDoc> = self.events.iter().collect();
-                evs.sort_by_key(|e| (e.time.is_none(), e.time));
-                evs.iter().map(|e| (e.info.id, e.info.name.clone())).collect()
-            };
+            let all_events = sorted_event_choices(&self.events, None);
             let mut ev_ids: Vec<Uuid> = c.events.iter().copied().collect();
             ev_ids.sort_by(|a, b| {
                 let ta = self.events.iter().find(|e| e.info.id == *a).and_then(|e| e.time);
@@ -644,99 +528,39 @@ impl App {
                 });
             }
             {
-                let q = self.conn_event_search.to_lowercase();
-                let avail: Vec<_> = all_events.iter()
-                    .filter(|(eid, n)| !c.events.contains(eid) && (q.is_empty() || n.to_lowercase().contains(&q)))
+                let candidates: Vec<(Uuid, String)> = all_events
+                    .iter()
+                    .filter(|(eid, _)| !c.events.contains(eid))
+                    .cloned()
                     .collect();
-                let no_match = !q.is_empty() && avail.is_empty();
-                let fill = if no_match { egui::Color32::from_rgba_unmultiplied(180, 0, 0, 80) } else { egui::Color32::TRANSPARENT };
-                let te = egui::Frame::none().fill(fill).show(ui, |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.conn_event_search)
-                        .hint_text("search events…").desired_width(180.0))
-                }).inner;
-                if te.changed() { self.conn_ev_cursor = None; }
-                if te.has_focus() && !avail.is_empty() {
-                    let n = avail.len();
-                    if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) { self.conn_ev_cursor = Some(self.conn_ev_cursor.map_or(0, |c| (c+1).min(n-1))); }
-                    if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) { self.conn_ev_cursor = Some(self.conn_ev_cursor.map_or(0, |c| c.saturating_sub(1))); }
-                    if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        if let Some((eid, _)) = self.conn_ev_cursor.and_then(|c| avail.get(c)) {
-                            let eid = *eid;
-                            self.update_connection(id, |conn| { conn.events.insert(eid); });
-                            self.conn_ev_cursor = None;
-                        }
-                    }
+                if let Some(eid) = pair_picker(
+                    ui,
+                    &mut self.conn_event_search,
+                    &mut self.conn_ev_cursor,
+                    "search events…",
+                    "conn_ev_list",
+                    120.0,
+                    &candidates,
+                ) {
+                    self.update_connection(id, |conn| { conn.events.insert(eid); });
                 }
-                let cur = self.conn_ev_cursor;
-                egui::ScrollArea::vertical().max_height(120.0).id_salt("conn_ev_list").show(ui, |ui| {
-                    for (i, (eid, ename)) in avail.iter().enumerate() {
-                        let eid = *eid;
-                        if ui.selectable_label(cur == Some(i), ename.as_str()).clicked() {
-                            self.update_connection(id, |conn| { conn.events.insert(eid); });
-                            self.conn_ev_cursor = None;
-                        }
-                    }
-                });
             }
 
             ui.collapsing("🏷 Tags", |ui| {
-                let cid = id;
                 let all_tags = self.tags.clone();
-                let mut tag_display: Vec<(Uuid, String)> = c.info.tags.iter().copied()
-                    .filter_map(|tid| all_tags.iter().find(|t| t.id == tid)
-                        .map(|t| (tid, t.full_name(&all_tags))))
-                    .collect();
-                tag_display.sort_by(|a, b| a.1.cmp(&b.1));
-                for (tid, tname) in &tag_display {
-                    ui.horizontal(|ui| {
-                        ui.label(tname);
-                        if ui.small_button("-").clicked() {
-                            self.update_connection(cid, |conn| { conn.info.tags.remove(tid); });
-                        }
-                    });
+                let res = tag_editor(
+                    ui,
+                    &c.info.tags,
+                    &all_tags,
+                    &mut self.edit_tag_input,
+                    &mut self.tag_input_cursor,
+                    "tag_suggest_conn",
+                );
+                if let Some(tid) = res.remove {
+                    self.update_connection(id, |conn| { conn.info.tags.remove(&tid); });
                 }
-                let (te, btn_clicked) = ui.horizontal(|ui| {
-                    let te = ui.add(egui::TextEdit::singleline(&mut self.edit_tag_input)
-                        .hint_text("tag or a::b::c").desired_width(140.0));
-                    (te, ui.small_button("+").clicked())
-                }).inner;
-                if te.changed() { self.tag_input_cursor = None; }
-                let suggestions: Vec<String> = if !self.edit_tag_input.is_empty() {
-                    let q = self.edit_tag_input.to_lowercase();
-                    all_tags.iter()
-                        .filter(|t| !c.info.tags.contains(&t.id) && t.full_name(&all_tags).to_lowercase().contains(&q))
-                        .map(|t| t.full_name(&all_tags)).collect()
-                } else { vec![] };
-                let n = suggestions.len();
-                if self.tag_input_cursor.is_some_and(|c| c >= n) { self.tag_input_cursor = None; }
-                if te.has_focus() && n > 0 {
-                    if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
-                        self.tag_input_cursor = Some(self.tag_input_cursor.map_or(0, |c| (c+1).min(n-1)));
-                    }
-                    if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
-                        self.tag_input_cursor = Some(self.tag_input_cursor.map_or(0, |c| c.saturating_sub(1)));
-                    }
-                }
-                let enter = te.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if (enter || btn_clicked) && !self.edit_tag_input.is_empty() {
-                    let chosen = self.tag_input_cursor
-                        .and_then(|c| suggestions.get(c).cloned())
-                        .unwrap_or_else(|| std::mem::take(&mut self.edit_tag_input));
-                    self.edit_tag_input.clear();
-                    self.tag_input_cursor = None;
-                    *do_add_tag = Some((cid, chosen));
-                }
-                if n > 0 {
-                    let cur = self.tag_input_cursor;
-                    egui::ScrollArea::vertical().max_height(80.0).id_salt("tag_suggest_conn").show(ui, |ui| {
-                        for (i, fname) in suggestions.iter().enumerate() {
-                            if ui.selectable_label(cur == Some(i), fname.as_str()).clicked() {
-                                *do_add_tag = Some((cid, fname.clone()));
-                                self.edit_tag_input.clear();
-                                self.tag_input_cursor = None;
-                            }
-                        }
-                    });
+                if let Some(chosen) = res.add {
+                    *do_add_tag = Some((id, chosen));
                 }
             });
 
@@ -770,7 +594,7 @@ impl App {
                     let q = self.desc_search.to_lowercase();
                     let count = desc.to_lowercase().matches(q.as_str()).count();
                     if count == 0 {
-                        ui.colored_label(egui::Color32::RED, "no match");
+                        ui.colored_label(Color32::RED, "no match");
                     } else {
                         ui.label(format!("{count} match{}", if count == 1 { "" } else { "es" }));
                     }
@@ -783,7 +607,7 @@ impl App {
                     .collect();
                 if !snippets.is_empty() {
                     let avail_w = ui.available_width().max(0.0);
-                    egui::ScrollArea::vertical().max_height(120.0).id_salt("desc_search_results").show(ui, |ui| {
+                    ScrollArea::vertical().max_height(120.0).id_salt("desc_search_results").show(ui, |ui| {
                         ui.scope(|ui| {
                             ui.set_max_width(avail_w);
                             for line in snippets {

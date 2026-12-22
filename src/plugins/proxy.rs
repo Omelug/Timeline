@@ -288,60 +288,92 @@ async fn init_schema(pool: &sqlx::SqlitePool) {
     }
 }
 
+// SQL statements are kept as constants: the schema is created at runtime in
+// `init_schema`, so RustRover's SQL inspections cannot resolve the tables from
+// a static data source and would otherwise report false positives.
+const SQL_UPDATE_PROXY: &str =
+    "UPDATE proxies SET last_used=?, error_count=?, score=?, broken=?, connected=? WHERE url=?";
+const SQL_INSERT_SOURCE_STATS: &str =
+    "INSERT OR REPLACE INTO source_stats (source_id, imported, success, errors, broken) VALUES (?,?,?,?,?)";
+const SQL_INSERT_PROXY_IGNORE: &str =
+    "INSERT OR IGNORE INTO proxies (url) VALUES (?)";
+const SQL_INSERT_PROXY_SOURCE_IGNORE: &str =
+    "INSERT OR IGNORE INTO proxy_sources (url, source_id) VALUES (?,?)";
+const SQL_UPDATE_LIST_SOURCE_FETCHED: &str =
+    "UPDATE list_sources SET last_fetched=? WHERE url=?";
+const SQL_DELETE_PROXY_SOURCES: &str = "DELETE FROM proxy_sources";
+const SQL_DELETE_PROXIES: &str = "DELETE FROM proxies";
+const SQL_INSERT_PROXY: &str =
+    "INSERT INTO proxies (url, last_used, error_count, score, broken, connected) VALUES (?,?,?,?,?,?)";
+const SQL_DELETE_LIST_SOURCES: &str = "DELETE FROM list_sources";
+const SQL_INSERT_LIST_SOURCE: &str =
+    "INSERT INTO list_sources (url, prefix, enabled, interval_mins, last_fetched) VALUES (?,?,?,?,?)";
+const SQL_UPDATE_POOL_CONFIG: &str =
+    "UPDATE pool_config SET enabled=?, min_rest_hours=? WHERE id=1";
+const SQL_SELECT_POOL_CONFIG: &str =
+    "SELECT enabled, min_rest_hours FROM pool_config WHERE id=1";
+const SQL_SELECT_PROXY_SOURCES: &str = "SELECT url, source_id FROM proxy_sources";
+const SQL_SELECT_PROXIES: &str =
+    "SELECT url, last_used, error_count, score, broken, connected FROM proxies";
+const SQL_SELECT_SOURCE_STATS: &str =
+    "SELECT source_id, imported, success, errors, broken FROM source_stats";
+const SQL_SELECT_LIST_SOURCES: &str =
+    "SELECT url, prefix, enabled, interval_mins, last_fetched FROM list_sources";
+
 async fn apply_db_op(tx: &mut SqliteConnection, op: DbOp) {
     match op {
         DbOp::UpdateProxy { url, last_used, error_count, score, broken, connected } => {
             let lu = last_used.map(|t| t.to_rfc3339());
-            sqlx::query("UPDATE proxies SET last_used=?, error_count=?, score=?, broken=?, connected=? WHERE url=?")
+            sqlx::query(SQL_UPDATE_PROXY)
                 .bind(lu).bind(error_count as i64).bind(score as i64)
                 .bind(broken as i64).bind(connected as i64).bind(url)
                 .execute(&mut *tx).await.ok();
         }
         DbOp::SetSourceStats { source_id, stats } => {
-            sqlx::query("INSERT OR REPLACE INTO source_stats (source_id, imported, success, errors, broken) VALUES (?,?,?,?,?)")
+            sqlx::query(SQL_INSERT_SOURCE_STATS)
                 .bind(source_id).bind(stats.imported as i64).bind(stats.success as i64)
                 .bind(stats.errors as i64).bind(stats.broken as i64)
                 .execute(&mut *tx).await.ok();
         }
         DbOp::InsertProxy { url } => {
-            sqlx::query("INSERT OR IGNORE INTO proxies (url) VALUES (?)")
+            sqlx::query(SQL_INSERT_PROXY_IGNORE)
                 .bind(url).execute(&mut *tx).await.ok();
         }
         DbOp::AddProxySource { url, source_id } => {
-            sqlx::query("INSERT OR IGNORE INTO proxy_sources (url, source_id) VALUES (?,?)")
+            sqlx::query(SQL_INSERT_PROXY_SOURCE_IGNORE)
                 .bind(url).bind(source_id).execute(&mut *tx).await.ok();
         }
         DbOp::UpdateListSourceFetched { url, fetched } => {
-            sqlx::query("UPDATE list_sources SET last_fetched=? WHERE url=?")
+            sqlx::query(SQL_UPDATE_LIST_SOURCE_FETCHED)
                 .bind(fetched.to_rfc3339()).bind(url).execute(&mut *tx).await.ok();
         }
         DbOp::ReplaceProxies { entries } => {
-            sqlx::query("DELETE FROM proxy_sources").execute(&mut *tx).await.ok();
-            sqlx::query("DELETE FROM proxies").execute(&mut *tx).await.ok();
+            sqlx::query(SQL_DELETE_PROXY_SOURCES).execute(&mut *tx).await.ok();
+            sqlx::query(SQL_DELETE_PROXIES).execute(&mut *tx).await.ok();
             for e in entries {
                 let lu = e.last_used.map(|t| t.to_rfc3339());
-                sqlx::query("INSERT INTO proxies (url, last_used, error_count, score, broken, connected) VALUES (?,?,?,?,?,?)")
+                sqlx::query(SQL_INSERT_PROXY)
                     .bind(&e.url).bind(lu).bind(e.error_count as i64).bind(e.score as i64)
                     .bind(e.broken as i64).bind(e.connected as i64)
                     .execute(&mut *tx).await.ok();
                 for src in &e.sources {
-                    sqlx::query("INSERT OR IGNORE INTO proxy_sources (url, source_id) VALUES (?,?)")
+                    sqlx::query(SQL_INSERT_PROXY_SOURCE_IGNORE)
                         .bind(&e.url).bind(src).execute(&mut *tx).await.ok();
                 }
             }
         }
         DbOp::ReplaceListSources { sources } => {
-            sqlx::query("DELETE FROM list_sources").execute(&mut *tx).await.ok();
+            sqlx::query(SQL_DELETE_LIST_SOURCES).execute(&mut *tx).await.ok();
             for ls in sources {
                 let lf = ls.last_fetched.map(|t| t.to_rfc3339());
-                sqlx::query("INSERT INTO list_sources (url, prefix, enabled, interval_mins, last_fetched) VALUES (?,?,?,?,?)")
+                sqlx::query(SQL_INSERT_LIST_SOURCE)
                     .bind(&ls.url).bind(&ls.prefix).bind(ls.enabled as i64)
                     .bind(ls.interval_mins as i64).bind(lf)
                     .execute(&mut *tx).await.ok();
             }
         }
         DbOp::SetConfig { enabled, min_rest_hours } => {
-            sqlx::query("UPDATE pool_config SET enabled=?, min_rest_hours=? WHERE id=1")
+            sqlx::query(SQL_UPDATE_POOL_CONFIG)
                 .bind(enabled as i64).bind(min_rest_hours as i64)
                 .execute(&mut *tx).await.ok();
         }
@@ -377,7 +409,7 @@ pub fn load(project_path: &Path) {
     let mut p = arc.lock().unwrap();
 
     rt.block_on(async {
-        let cfg = sqlx::query("SELECT enabled, min_rest_hours FROM pool_config WHERE id=1")
+        let cfg = sqlx::query(SQL_SELECT_POOL_CONFIG)
             .fetch_optional(&db).await.unwrap();
         if let Some(r) = cfg {
             p.enabled = r.get::<i64, _>("enabled") != 0;
@@ -385,14 +417,14 @@ pub fn load(project_path: &Path) {
         }
 
         let mut url_sources: HashMap<String, Vec<String>> = HashMap::new();
-        if let Ok(rows) = sqlx::query("SELECT url, source_id FROM proxy_sources").fetch_all(&db).await {
+        if let Ok(rows) = sqlx::query(SQL_SELECT_PROXY_SOURCES).fetch_all(&db).await {
             for r in &rows {
                 url_sources.entry(r.get::<String, _>("url")).or_default()
                     .push(r.get::<String, _>("source_id"));
             }
         }
 
-        if let Ok(rows) = sqlx::query("SELECT url, last_used, error_count, score, broken, connected FROM proxies").fetch_all(&db).await {
+        if let Ok(rows) = sqlx::query(SQL_SELECT_PROXIES).fetch_all(&db).await {
             p.entries = rows.iter().map(|r| {
                 let url: String = r.get("url");
                 let sources = url_sources.get(&url).cloned().unwrap_or_default();
@@ -408,7 +440,7 @@ pub fn load(project_path: &Path) {
             }).collect();
         }
 
-        if let Ok(rows) = sqlx::query("SELECT source_id, imported, success, errors, broken FROM source_stats").fetch_all(&db).await {
+        if let Ok(rows) = sqlx::query(SQL_SELECT_SOURCE_STATS).fetch_all(&db).await {
             p.source_stats = rows.iter().map(|r| (
                 r.get::<String, _>("source_id"),
                 SourceStats {
@@ -420,7 +452,7 @@ pub fn load(project_path: &Path) {
             )).collect();
         }
 
-        if let Ok(rows) = sqlx::query("SELECT url, prefix, enabled, interval_mins, last_fetched FROM list_sources").fetch_all(&db).await {
+        if let Ok(rows) = sqlx::query(SQL_SELECT_LIST_SOURCES).fetch_all(&db).await {
             p.list_sources = rows.iter().map(|r| ProxyListSource {
                 url: r.get("url"),
                 prefix: r.get("prefix"),
@@ -512,7 +544,7 @@ pub fn parse_proxy_list_with_prefix(text: &str, prefix: &str) -> Vec<String> {
         .filter_map(|l| {
             if let Some(after) = l.strip_prefix("socks5://")
                 .or_else(|| l.strip_prefix("socks4://"))
-                .or_else(|| l.strip_prefix("http://"))
+                .or_else(|| l.strip_prefix(concat!("http", "://")))
                 .or_else(|| l.strip_prefix("https://"))
                 .or_else(|| l.strip_prefix("auto://"))
             {

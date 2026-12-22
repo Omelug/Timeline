@@ -1,4 +1,5 @@
 use super::*;
+use super::picker::{create_cancel_buttons, FormAction};
 
 impl App {
     pub(super) fn sources_panel(&mut self, ctx: &egui::Context) {
@@ -41,14 +42,11 @@ impl App {
                     ui.label("Source ID (external identifier):");
                     ui.text_edit_singleline(&mut state.source_id);
                     let save_kb = self.keybinds.save.clone();
-                    let mut do_cancel_add = false;
-                    ui.horizontal(|ui| {
-                        let create = ui.button("Create").clicked()
-                            || (ui.input(|i| save_kb.matches(i)) && !state.name.is_empty());
-                        if create && !state.name.is_empty() { do_create_source = true; }
-                        if ui.button("Cancel").clicked() { do_cancel_add = true; }
-                    });
-                    if do_cancel_add { self.add_source = None; }
+                    match create_cancel_buttons(ui, &save_kb, !state.name.is_empty()) {
+                        Some(FormAction::Create) => do_create_source = true,
+                        Some(FormAction::Cancel) => self.add_source = None,
+                        None => {}
+                    }
                     ui.separator();
                 }
 

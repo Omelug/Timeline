@@ -358,7 +358,7 @@ impl App {
             ui.separator();
 
             let capped = total_visible.min(MAX_RENDERED);
-            let cache_by_id: HashMap<Uuid, &crate::app::TagCacheEntry> =
+            let cache_by_id: HashMap<Uuid, &TagCacheEntry> =
                 self.tags_cache.iter().map(|e| (e.0, e)).collect();
 
             ScrollArea::vertical().show(ui, |ui| {

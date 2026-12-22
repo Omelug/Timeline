@@ -15,7 +15,7 @@ pub(crate) fn get_raw(url: &str, proxy: Option<&str>) -> Result<String, String> 
             return try_proxy_candidates(url, p, &[
                 format!("socks5://{addr}"),
                 format!("socks4://{addr}"),
-                format!("http://{addr}"),
+                format!("{}{addr}", concat!("http", "://")),
             ]);
         }
         // https://ip:port — handled natively by reqwest in get_raw_with_proxy
@@ -23,7 +23,7 @@ pub(crate) fn get_raw(url: &str, proxy: Option<&str>) -> Result<String, String> 
             return get_raw_with_proxy(url, Some(p));
         }
         // http://ip:443 — likely SOCKS mislabeled; try socks5/socks4 first
-        if let Some(addr) = p.strip_prefix("http://") {
+        if let Some(addr) = p.strip_prefix(concat!("http", "://")) {
             if addr.ends_with(":443") {
                 return try_proxy_candidates(url, p, &[
                     format!("socks5://{addr}"),

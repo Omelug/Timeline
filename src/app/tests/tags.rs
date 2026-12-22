@@ -297,7 +297,7 @@ fn tree_view_has_no_action_buttons_and_collapses() {
     ui.click(arrows[0]);
     assert!(ui.app.tag_tree_collapsed.contains(&root));
     // Child hidden after collapsing.
-    assert!(ui.centers("▸").len() == 1);
+    assert_eq!(ui.centers("▸").len(), 1);
     let _ = child;
     cleanup(dir);
 }

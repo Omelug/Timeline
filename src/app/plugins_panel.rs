@@ -95,17 +95,17 @@ impl App {
                                 ui.horizontal(|ui| {
                                     ui.monospace(url);
                                     if *broken {
-                                        ui.label(egui::RichText::new("broken").color(egui::Color32::RED));
+                                        ui.label(egui::RichText::new("broken").color(Color32::RED));
                                     } else if *in_use {
-                                        ui.label(egui::RichText::new("in use").color(egui::Color32::YELLOW));
+                                        ui.label(egui::RichText::new("in use").color(Color32::YELLOW));
                                     } else if *connected {
-                                        ui.label(egui::RichText::new("ok").color(egui::Color32::GREEN));
+                                        ui.label(egui::RichText::new("ok").color(Color32::GREEN));
                                     } else {
                                         ui.label(egui::RichText::new("untested").weak());
                                     }
-                                    let score_color = if *score < -5 { egui::Color32::RED }
-                                        else if *score < 0 { egui::Color32::YELLOW }
-                                        else { egui::Color32::GRAY };
+                                    let score_color = if *score < -5 { Color32::RED }
+                                        else if *score < 0 { Color32::YELLOW }
+                                        else { Color32::GRAY };
                                     ui.label(egui::RichText::new(format!("{score:+}")).color(score_color).small());
                                     let age = match last_used {
                                         None => "never".to_string(),
@@ -120,7 +120,10 @@ impl App {
 
                 // Proxy list editor (scoped borrow of plugin_settings)
                 ui.label("Proxy list (one per line):");
-                ui.weak("ip:port  socks5://ip:port  socks4://ip:port  http://ip:port");
+                ui.weak(concat!(
+                    "ip:port  socks5://ip:port  socks4://ip:port  http",
+                    "://ip:port"
+                ));
                 {
                     let proxy_text = self.plugin_settings.entry("_proxy::text".into()).or_default();
                     // ponytail: TextEdit lays out all lines every frame — unusable above ~1000
@@ -216,9 +219,9 @@ impl App {
                                 let total = st.success + st.errors;
                                 if total > 0 {
                                     let rate = st.rate() * 100.0;
-                                    let color = if rate >= 80.0 { egui::Color32::GREEN }
-                                        else if rate >= 50.0 { egui::Color32::YELLOW }
-                                        else { egui::Color32::RED };
+                                    let color = if rate >= 80.0 { Color32::GREEN }
+                                        else if rate >= 50.0 { Color32::YELLOW }
+                                        else { Color32::RED };
                                     ui.label(egui::RichText::new(
                                         format!("  {} ok / {} err ({:.0}%)", st.success, st.errors, rate)
                                     ).color(color).small());
@@ -286,7 +289,7 @@ impl App {
                                             .max_height(300.0)
                                             .id_salt(format!("readme_{pid}"))
                                             .show(ui, |ui| {
-                                                egui_commonmark::CommonMarkViewer::new()
+                                                CommonMarkViewer::new()
                                                     .show(ui, &mut self.md_cache, &readme);
                                             });
                                     });

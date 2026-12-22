@@ -1,7 +1,7 @@
 use regex::RegexBuilder;
 use uuid::Uuid;
 
-use crate::model::{ConnectionDoc, EventDoc, FilterState, TagDoc};
+use crate::model::{ConnectionDoc, EventDoc, FilterState, InfoPart, TagDoc};
 
 /// Regex match, case-insensitive. Caches compiled regexes to avoid recompiling per event.
 /// Invalid regexes fall back to a literal (escaped) case-insensitive match.
@@ -40,27 +40,25 @@ fn build_tag_string(tag_ids: impl Iterator<Item = Uuid>, all_tags: &[TagDoc]) ->
         .join(" ")
 }
 
-pub fn event_visible(e: &EventDoc, all_tags: &[TagDoc], f: &FilterState) -> bool {
-    if !f.show_events { return false; }
-    if !f.source_ids.is_empty() && e.sources.is_disjoint(&f.source_ids) { return false; }
-    if !text_matches(&e.info.name, &f.name_query) { return false; }
-    if !text_matches(&e.info.description, &f.desc_query) { return false; }
+fn info_visible(info: &InfoPart, all_tags: &[TagDoc], f: &FilterState) -> bool {
+    if !text_matches(&info.name, &f.name_query) { return false; }
+    if !text_matches(&info.description, &f.desc_query) { return false; }
     if !f.tag_query.is_empty() {
-        let s = build_tag_string(e.info.tags.iter().copied(), all_tags);
+        let s = build_tag_string(info.tags.iter().copied(), all_tags);
         if !text_matches(&s, &f.tag_query) { return false; }
     }
     true
 }
 
+pub fn event_visible(e: &EventDoc, all_tags: &[TagDoc], f: &FilterState) -> bool {
+    if !f.show_events { return false; }
+    if !f.source_ids.is_empty() && e.sources.is_disjoint(&f.source_ids) { return false; }
+    info_visible(&e.info, all_tags, f)
+}
+
 pub fn connection_visible(c: &ConnectionDoc, all_tags: &[TagDoc], f: &FilterState) -> bool {
     if !f.show_connections { return false; }
-    if !text_matches(&c.info.name, &f.name_query) { return false; }
-    if !text_matches(&c.info.description, &f.desc_query) { return false; }
-    if !f.tag_query.is_empty() {
-        let s = build_tag_string(c.info.tags.iter().copied(), all_tags);
-        if !text_matches(&s, &f.tag_query) { return false; }
-    }
-    true
+    info_visible(&c.info, all_tags, f)
 }
 
 #[cfg(test)]

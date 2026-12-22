@@ -184,7 +184,7 @@ fn test_pagination_debug() {
         Ok(h) => h,
         Err(e) => { println!("Fetch failed: {e}"); return; }
     };
-    let (phones, next) = super::scraper::parse_phones_page(&html).unwrap_or_default();
+    let (phones, next) = parse_phones_page(&html).unwrap_or_default();
     println!("Phones on page 1: {}", phones.len());
     println!("Next URL: {:?}", next);
     // Print all <a> tags that look like pagination
