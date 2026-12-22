@@ -9,8 +9,10 @@ use crate::model::EventDoc;
 /// Returns (ordered_ids, conflict_ids).
 /// conflict_ids are events in cycles — cannot be placed on the timeline.
 pub fn sort_events(events: &[EventDoc]) -> (Vec<Uuid>, HashSet<Uuid>) {
+    let all_ids: HashSet<Uuid> = events.iter().map(|e| e.info.id).collect();
     // Pre-build time map to avoid O(n) scan per edge relaxation
-    let time_map: HashMap<Uuid, Option<i64>> = events.iter()
+    let time_map: HashMap<Uuid, Option<i64>> = events
+        .iter()
         .map(|e| (e.info.id, e.time.map(|t| t.timestamp_millis())))
         .collect();
 
@@ -18,14 +20,22 @@ pub fn sort_events(events: &[EventDoc]) -> (Vec<Uuid>, HashSet<Uuid>) {
     let key = |id: Uuid| -> (u8, i64, Uuid) {
         match time_map.get(&id).copied().flatten() {
             Some(ms) => (0, ms, id),
-            None     => (1,  0, id),
+            None => (1, 0, id),
         }
     };
 
     let mut edges: HashSet<(Uuid, Uuid)> = HashSet::new();
     for e in events {
-        for &bid in &e.before { edges.insert((e.info.id, bid)); }
-        for &aid in &e.after  { edges.insert((aid, e.info.id)); }
+        for &bid in &e.before {
+            if all_ids.contains(&bid) {
+                edges.insert((e.info.id, bid));
+            }
+        }
+        for &aid in &e.after {
+            if all_ids.contains(&aid) {
+                edges.insert((aid, e.info.id));
+            }
+        }
     }
 
     let mut adj: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
@@ -39,7 +49,8 @@ pub fn sort_events(events: &[EventDoc]) -> (Vec<Uuid>, HashSet<Uuid>) {
         *in_deg.entry(*to).or_insert(0) += 1;
     }
 
-    let mut queue: BinaryHeap<Reverse<(u8, i64, Uuid)>> = in_deg.iter()
+    let mut queue: BinaryHeap<Reverse<(u8, i64, Uuid)>> = in_deg
+        .iter()
         .filter(|(_, d)| **d == 0)
         .map(|(id, _)| Reverse(key(*id)))
         .collect();
@@ -57,7 +68,6 @@ pub fn sort_events(events: &[EventDoc]) -> (Vec<Uuid>, HashSet<Uuid>) {
         }
     }
 
-    let all_ids: HashSet<Uuid> = events.iter().map(|e| e.info.id).collect();
     let ordered_set: HashSet<Uuid> = ordered.iter().copied().collect();
     let conflicts: HashSet<Uuid> = all_ids.difference(&ordered_set).copied().collect();
 
@@ -67,14 +77,19 @@ pub fn sort_events(events: &[EventDoc]) -> (Vec<Uuid>, HashSet<Uuid>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
     use crate::model::{EventDoc, InfoPart};
     use chrono::DateTime;
+    use std::collections::HashSet;
 
     fn ev(id: Uuid, before: &[Uuid], after: &[Uuid]) -> EventDoc {
         EventDoc {
             bonsai_key: 0,
-            info: InfoPart { id, name: id.to_string(), tags: HashSet::new(), description: String::new() },
+            info: InfoPart {
+                id,
+                name: id.to_string(),
+                tags: HashSet::new(),
+                description: String::new(),
+            },
             time: None,
             before: before.iter().copied().collect(),
             after: after.iter().copied().collect(),
@@ -84,7 +99,9 @@ mod tests {
 
     #[test]
     fn linear_chain_ordered_correctly() {
-        let a = Uuid::new_v4(); let b = Uuid::new_v4(); let c = Uuid::new_v4();
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        let c = Uuid::new_v4();
         let events = vec![ev(a, &[b], &[]), ev(b, &[c], &[a]), ev(c, &[], &[b])];
         let (order, conflicts) = sort_events(&events);
         assert!(conflicts.is_empty());
@@ -96,7 +113,8 @@ mod tests {
 
     #[test]
     fn cycle_produces_conflict_ids() {
-        let a = Uuid::new_v4(); let b = Uuid::new_v4();
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
         let events = vec![ev(a, &[b], &[]), ev(b, &[a], &[])];
         let (order, conflicts) = sort_events(&events);
         assert!(order.is_empty());
@@ -105,7 +123,8 @@ mod tests {
 
     #[test]
     fn no_edges_no_conflicts() {
-        let a = Uuid::new_v4(); let b = Uuid::new_v4();
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
         let (order, conflicts) = sort_events(&[ev(a, &[], &[]), ev(b, &[], &[])]);
         assert_eq!(order.len(), 2);
         assert!(conflicts.is_empty());
@@ -113,20 +132,44 @@ mod tests {
 
     #[test]
     fn timed_events_ordered_by_timestamp() {
-        let early = Uuid::new_v4(); let late = Uuid::new_v4();
-        let mut e_early = ev(early, &[], &[]); let mut e_late = ev(late, &[], &[]);
+        let early = Uuid::new_v4();
+        let late = Uuid::new_v4();
+        let mut e_early = ev(early, &[], &[]);
+        let mut e_late = ev(late, &[], &[]);
         e_early.time = DateTime::from_timestamp(1000, 0);
-        e_late.time  = DateTime::from_timestamp(2000, 0);
+        e_late.time = DateTime::from_timestamp(2000, 0);
         let (order, _) = sort_events(&[e_early, e_late]);
         assert_eq!(order[0], early);
         assert_eq!(order[1], late);
     }
 
     #[test]
+    fn dangling_references_are_ignored() {
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        let missing_before = Uuid::new_v4();
+        let missing_after = Uuid::new_v4();
+        let events = vec![
+            ev(a, &[missing_before, b], &[missing_after]),
+            ev(b, &[], &[]),
+        ];
+        let (order, conflicts) = sort_events(&events);
+        assert!(conflicts.is_empty());
+        assert_eq!(order.len(), 2);
+        assert!(order.contains(&a) && order.contains(&b));
+        assert!(!order.contains(&missing_before) && !order.contains(&missing_after));
+        let pa = order.iter().position(|&id| id == a).unwrap();
+        let pb = order.iter().position(|&id| id == b).unwrap();
+        assert!(pa < pb);
+    }
+
+    #[test]
     fn diamond_dag_has_no_conflicts() {
         // a → b, a → c, b → d, c → d
-        let a = Uuid::new_v4(); let b = Uuid::new_v4();
-        let c = Uuid::new_v4(); let d = Uuid::new_v4();
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        let c = Uuid::new_v4();
+        let d = Uuid::new_v4();
         let events = vec![
             ev(a, &[b, c], &[]),
             ev(b, &[d], &[a]),

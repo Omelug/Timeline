@@ -30,6 +30,10 @@ pub(super) fn sorted_event_choices(events: &[EventDoc], exclude: Option<Uuid>) -
 }
 
 fn handle_cursor_keys(ui: &egui::Ui, cursor: &mut Option<usize>, n: usize) {
+    if n == 0 {
+        *cursor = None;
+        return;
+    }
     if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
         *cursor = Some(cursor.map_or(0, |c| (c + 1).min(n - 1)));
     }
@@ -108,15 +112,16 @@ pub(super) fn tag_editor(
 ) -> TagEditResult {
     let mut result = TagEditResult { remove: None, add: None };
 
+    let tag_by_id: HashMap<Uuid, &TagDoc> = all_tags.iter().map(|t| (t.id, t)).collect();
+    let full_names: HashMap<Uuid, String> = all_tags
+        .iter()
+        .map(|t| (t.id, t.full_name_with(&tag_by_id)))
+        .collect();
+
     let mut tag_display: Vec<(Uuid, String)> = existing
         .iter()
         .copied()
-        .filter_map(|tid| {
-            all_tags
-                .iter()
-                .find(|t| t.id == tid)
-                .map(|t| (tid, t.full_name(all_tags)))
-        })
+        .filter_map(|tid| full_names.get(&tid).map(|name| (tid, name.clone())))
         .collect();
     tag_display.sort_by(|a, b| a.1.cmp(&b.1));
     for (tid, tname) in &tag_display {
@@ -142,8 +147,8 @@ pub(super) fn tag_editor(
         let q = input.to_lowercase();
         all_tags
             .iter()
-            .filter(|t| !existing.contains(&t.id) && t.full_name(all_tags).to_lowercase().contains(&q))
-            .map(|t| t.full_name(all_tags))
+            .filter(|t| !existing.contains(&t.id) && full_names.get(&t.id).is_some_and(|n| n.to_lowercase().contains(&q)))
+            .filter_map(|t| full_names.get(&t.id).cloned())
             .collect()
     } else {
         vec![]
@@ -181,6 +186,58 @@ pub(super) fn tag_editor(
     }
 
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::InfoPart;
+    use chrono::DateTime;
+    use std::collections::HashSet;
+
+    fn timed_event(name: &str, ts: Option<i64>) -> EventDoc {
+        EventDoc {
+            bonsai_key: 0,
+            info: InfoPart {
+                id: Uuid::new_v4(),
+                name: name.to_string(),
+                tags: HashSet::new(),
+                description: String::new(),
+            },
+            time: ts.and_then(|s| DateTime::from_timestamp(s, 0)),
+            before: HashSet::new(),
+            after: HashSet::new(),
+            sources: HashSet::new(),
+        }
+    }
+
+    #[test]
+    fn sorted_event_choices_orders_oldest_timed_first_and_timeless_last() {
+        let late = timed_event("late", Some(2000));
+        let early = timed_event("early", Some(1000));
+        let timeless = timed_event("timeless", None);
+        let choices = sorted_event_choices(&[late.clone(), timeless.clone(), early.clone()], None);
+        let names: Vec<&str> = choices.iter().map(|(_, n)| n.as_str()).collect();
+        assert_eq!(names, vec!["early", "late", "timeless"]);
+    }
+
+    #[test]
+    fn sorted_event_choices_excludes_given_id() {
+        let a = timed_event("a", Some(1000));
+        let b = timed_event("b", Some(2000));
+        let choices = sorted_event_choices(&[a.clone(), b.clone()], Some(a.info.id));
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0].0, b.info.id);
+    }
+
+    #[test]
+    fn picker_fill_is_red_only_on_no_match() {
+        assert_eq!(picker_fill(false), Color32::TRANSPARENT);
+        assert_eq!(
+            picker_fill(true),
+            Color32::from_rgba_unmultiplied(180, 0, 0, 80)
+        );
+    }
 }
 
 pub(super) enum FormAction {

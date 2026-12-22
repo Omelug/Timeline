@@ -113,11 +113,8 @@ pub(super) fn build_tag_tree(
         if !included.contains(&id) || !visited.insert(id) {
             return;
         }
-        let kids: Vec<Uuid> = children
-            .get(&Some(id))
-            .map(|list| list.iter().copied().filter(|c| included.contains(c)).collect())
-            .unwrap_or_default();
-        let has_children = !kids.is_empty();
+        let kids = children.get(&Some(id));
+        let has_children = kids.is_some_and(|list| list.iter().any(|c| included.contains(c)));
         let expanded = has_children && (force_expand || !collapsed.contains(&id));
         out.push(TagTreeRow {
             id,
@@ -126,17 +123,21 @@ pub(super) fn build_tag_tree(
             expanded,
         });
         if expanded {
-            for child in kids {
-                emit(
-                    child,
-                    depth + 1,
-                    children,
-                    included,
-                    collapsed,
-                    force_expand,
-                    visited,
-                    out,
-                );
+            if let Some(list) = kids {
+                for &child in list {
+                    if included.contains(&child) {
+                        emit(
+                            child,
+                            depth + 1,
+                            children,
+                            included,
+                            collapsed,
+                            force_expand,
+                            visited,
+                            out,
+                        );
+                    }
+                }
             }
         }
     }

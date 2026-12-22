@@ -1,9 +1,9 @@
-use std::cmp::Ordering;
-use std::collections::HashSet;
 #[cfg(not(target_arch = "wasm32"))]
 use bonsaidb::core::schema::Collection;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -14,7 +14,7 @@ pub struct TagDoc {
     pub name: String,
     pub prefix: Vec<Uuid>, // ordered parent tag IDs forming the path
     #[serde(default)]
-    pub order: u32,        // lower = lower priority; last (highest) wins
+    pub order: u32, // lower = lower priority; last (highest) wins
     #[serde(default)]
     pub bg_color: Option<[u8; 3]>,
     #[serde(default)]
@@ -23,11 +23,16 @@ pub struct TagDoc {
 
 impl TagDoc {
     pub fn full_name(&self, all_tags: &[TagDoc]) -> String {
+        let by_id: HashMap<Uuid, &TagDoc> = all_tags.iter().map(|t| (t.id, t)).collect();
+        self.full_name_with(&by_id)
+    }
+
+    /// Build the full `A::B::C` path using a prebuilt id→tag index.
+    pub fn full_name_with(&self, by_id: &HashMap<Uuid, &TagDoc>) -> String {
         let mut parts: Vec<&str> = self
             .prefix
             .iter()
-            .filter_map(|pid| all_tags.iter().find(|t| &t.id == pid))
-            .map(|t| t.name.as_str())
+            .filter_map(|pid| by_id.get(pid).map(|t| t.name.as_str()))
             .collect();
         parts.push(&self.name);
         parts.join("::")
@@ -101,7 +106,9 @@ pub fn event_display_order(a: &EventDoc, b: &EventDoc) -> Ordering {
     }
 }
 
-fn default_conn_color() -> [u8; 3] { [100, 180, 255] }
+fn default_conn_color() -> [u8; 3] {
+    [100, 180, 255]
+}
 
 /// Dynamic connection type — user defines these in the DB.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -116,7 +123,11 @@ pub struct ConnectionTypeDoc {
 
 impl ConnectionTypeDoc {
     pub fn new(name: impl Into<String>) -> Self {
-        Self { id: Uuid::new_v4(), name: name.into(), color: default_conn_color() }
+        Self {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            color: default_conn_color(),
+        }
     }
 }
 
@@ -131,7 +142,11 @@ pub struct ConnectionDoc {
 
 impl ConnectionDoc {
     pub fn new(name: impl Into<String>, connection_type: Uuid) -> Self {
-        Self { info: InfoPart::new(name), events: HashSet::new(), connection_type }
+        Self {
+            info: InfoPart::new(name),
+            events: HashSet::new(),
+            connection_type,
+        }
     }
 }
 
@@ -174,14 +189,18 @@ pub struct FilterState {
     #[serde(default)]
     pub source_ids: HashSet<Uuid>, // empty = all sources
     #[serde(default)]
-    pub partial_conn_match: bool,  // show connection if ≥2 member events pass filter
+    pub partial_conn_match: bool, // show connection if ≥2 member events pass filter
     #[serde(default)]
-    pub graph_horizontal: bool,    // rotate canvas 90°: lanes top→bottom, events left→right
+    pub graph_horizontal: bool, // rotate canvas 90°: lanes top→bottom, events left→right
 }
 
 impl FilterState {
     pub fn show_all() -> Self {
-        Self { show_events: true, show_connections: true, ..Default::default() }
+        Self {
+            show_events: true,
+            show_connections: true,
+            ..Default::default()
+        }
     }
 }
 

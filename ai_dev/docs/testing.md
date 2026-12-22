@@ -22,13 +22,20 @@ eframe/glow (X11/Wayland/EGL/GL headers, pkg-config).
 
 | Location | Coverage |
 |----------|----------|
-| `src/sort.rs` (`sort::tests`) | Kahn topological sort: linear chain, cycle conflicts, no-edge events, timed ordering, diamond DAG |
-| `src/filter.rs` (`filter::tests`) | Case-insensitive regex matching, tag prefix/alternatives/anchors, empty queries, name filtering, connection filtering |
+| `src/sort.rs` (`sort::tests`) | Kahn topological sort: linear chain, cycle conflicts, no-edge events, timed ordering, diamond DAG, dangling before/after references ignored |
+| `src/filter.rs` (`filter::tests`) | Case-insensitive regex matching, tag prefix/alternatives/anchors, empty queries, name filtering, connection filtering, nested tag paths, unknown tag IDs ignored |
+| `src/keybinds.rs` (`keybinds::tests`) | Key name roundtrip for supported keys, unknown/lowercase rejection, modifier display order, default keybind config |
+| `src/profiler.rs` (`profiler::tests`) | Rolling sample window cap, per-section average/max sorting, FPS calculation, frame counter |
+| `src/plugins/proxy.rs` (`proxy::tests`) | Proxy list parsing/validation, source IDs, error/success reporting, request selection/release/resting, auto-proxy resolution, save dedup |
+| `src/plugins/workers.rs` (`workers::tests`) | Worker status lifecycle, duplicate active spawn rejection, log/message/error propagation, log cap, start-paused resume |
+| `src/app/picker.rs` (`picker::tests`) | Event choice ordering/exclusion, picker error fill |
 | `src/app/graph_layout.rs` (`graph_layout::tests`) | Compact column assignment: single/overlapping/non-overlapping lanes, orphan column, connections, empty input, packing |
 | `src/app/tests/events.rs` | Event create/delete/update persistence, timed events, undo/redo create/delete/update |
 | `src/app/tests/connections.rs` | Connection create/delete and membership |
 | `src/app/tests/ordering.rs` | Ordering edges integration with sort and cycle conflicts |
 | `src/app/tests/tags.rs` | Tag creation and persistence on events |
+| `src/app/tests/selection.rs` | `PanelSel` click semantics, undo-stack eviction cap, multi-delete as one undo step, select-all visible, `fmt_time` |
+| `src/app/tests/imports.rs` | Plugin re-import updates existing events/source, multi-import cross-source connections, source reuse for same `source_id`, source stamping |
 | `src/app/tests/right_panel.rs` | UI right-panel width regression tests using `egui::Context` |
 | `src/app/tests/scenarios.rs` | Headless execution of all steps in `scenarios::ALL` |
 | `src/snapshot.rs` (`snapshot::tests`) | JSON snapshot roundtrip, missing-field defaults, `bonsai_key` omitted, `from_store` copies collections |

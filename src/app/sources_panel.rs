@@ -75,10 +75,15 @@ impl App {
                             ui.add_space(8.0);
                             ui.collapsing("🏷 Tags", |ui| {
                                 let all_tags = self.tags.clone();
+                                let tag_by_id: HashMap<Uuid, &TagDoc> =
+                                    all_tags.iter().map(|t| (t.id, t)).collect();
+                                let full_names: HashMap<Uuid, String> = all_tags
+                                    .iter()
+                                    .map(|t| (t.id, t.full_name_with(&tag_by_id)))
+                                    .collect();
                                 for tid in s.tags.iter().copied() {
                                     ui.horizontal(|ui| {
-                                        let tname = all_tags.iter().find(|t| t.id == tid)
-                                            .map(|t| t.full_name(&all_tags)).unwrap_or_else(|| "?".into());
+                                        let tname = full_names.get(&tid).cloned().unwrap_or_else(|| "?".into());
                                         ui.label(&tname);
                                         if ui.small_button("-").clicked() {
                                             do_remove_source_tag = Some((s.id, tid));
@@ -97,8 +102,8 @@ impl App {
                                 if !self.edit_tag_input.is_empty() {
                                     let q = self.edit_tag_input.to_lowercase();
                                     let suggestions: Vec<_> = all_tags.iter()
-                                        .filter(|t| !s.tags.contains(&t.id) && t.full_name(&all_tags).to_lowercase().contains(&q))
-                                        .map(|t| t.full_name(&all_tags)).collect();
+                                        .filter(|t| !s.tags.contains(&t.id) && full_names.get(&t.id).is_some_and(|n| n.to_lowercase().contains(&q)))
+                                        .filter_map(|t| full_names.get(&t.id).cloned()).collect();
                                     if !suggestions.is_empty() {
                                         ui.horizontal_wrapped(|ui| {
                                             for fname in suggestions {

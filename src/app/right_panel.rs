@@ -507,17 +507,13 @@ impl App {
             ui.separator();
             ui.label(egui::RichText::new("Events in connection:").strong());
             let all_events = sorted_event_choices(&self.events, None);
+            let order: HashMap<Uuid, usize> = all_events
+                .iter()
+                .enumerate()
+                .map(|(i, (id, _))| (*id, i))
+                .collect();
             let mut ev_ids: Vec<Uuid> = c.events.iter().copied().collect();
-            ev_ids.sort_by(|a, b| {
-                let ta = self.events.iter().find(|e| e.info.id == *a).and_then(|e| e.time);
-                let tb = self.events.iter().find(|e| e.info.id == *b).and_then(|e| e.time);
-                match (ta, tb) {
-                    (Some(ta), Some(tb)) => ta.cmp(&tb),
-                    (Some(_), None) => std::cmp::Ordering::Less,
-                    (None, Some(_)) => std::cmp::Ordering::Greater,
-                    (None, None) => std::cmp::Ordering::Equal,
-                }
-            });
+            ev_ids.sort_by_key(|id| order.get(id).copied().unwrap_or(usize::MAX));
             for eid in &ev_ids {
                 ui.horizontal(|ui| {
                     let ename = all_events.iter().find(|(i, _)| i == eid).map(|(_, n)| n.as_str()).unwrap_or("?");

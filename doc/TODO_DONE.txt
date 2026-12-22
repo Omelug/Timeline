@@ -1,0 +1,23 @@
+Done (2026-12-22 code audit)
+
+- sort: ignore dangling before/after UUIDs not present in events; test added
+- model/filter/picker/sources_panel: TagDoc::full_name_with uses id map once
+  instead of O(T^2) linear lookups; unknown tag ids ignored; tests added
+- picker: guard empty suggestion list in cursor handling; tests for ordering,
+  exclusion and error fill
+- right_panel: connection editor event ordering uses precomputed order map
+  instead of linear event lookup per comparison
+- tags: build_tag_tree iterates children without allocating a filtered Vec per node
+- app: update/delete/tag mutations and undo ops use in-memory mirrors instead of
+  reloading full tables; Multi undo reloads once; delete_selected uses HashSet
+  and mirrors; plugin import existing-event update O(E^2) -> mirror lookup;
+  ensure_source reuses/pushes new source; import updates source mirror and
+  reloads at end
+- proxy: request scoring precomputed; save lookup map; host validation rejects
+  empty host/whitespace/angle brackets; busy_timeout + lazy writer DB open fix
+  startup lock race; test suite added
+- workers: log trimming drains in bulk; test suite added
+- profiler: VecDeque rolling window + MAX_SAMPLES; tests added
+- keybinds: roundtrip/default/display tests added
+- app tests: selection/PanelSel/undo cap/multi-delete/select-all/fmt_time tests;
+  plugin reimport/source dedup/multi-import tests; testing docs updated

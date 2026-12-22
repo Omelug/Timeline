@@ -1,0 +1,39 @@
+Open issues / questions from code audit (2026-12-22)
+
+[question] src/plugins/proxy.rs report_error():
+  At >=5 errors it sets broken=true and then decrements error_count (5 -> 4,
+  so the count caps at 4 while broken). Is decrement intentional (cooldown-like)
+  or should error_count keep growing? Docs only say "marks broken at >=5 errors".
+  Add/adjust a test once the intended semantics are confirmed.
+
+[bug] src/plugins/proxy.rs load():
+  The background "proxy-db" writer thread is spawned once and keeps the first
+  project's proxy.sqlite path. After open_project switches projects, load()
+  reads the new path but DbOp writes still go to the old project's DB.
+  Decide: restart writer with per-project channel, or close/reopen DB on switch.
+
+[question] import_from_plugin_multi repeated import:
+  Always creates new EventDoc/ConnectionDoc even if events with same
+  source_id+name exist (single import updates existing by name).
+  Confirm whether repeated YouTube import should dedup/update or append.
+
+[perf] src/app/canvas.rs draw_timeline():
+  Rebuilds source_color_map/visible_sources per frame, does linear lookups for
+  conn_types and selected event sources, iterates all cached edges per frame.
+  Consider caching these per data/filter version.
+
+[perf] src/app/tags.rs tags_panel():
+  tags_cache is versioned, but query lowercasing, matched set, build_tag_tree,
+  list/order ids are recomputed every frame. Cache by query/search state.
+
+[perf] src/app/right_panel.rs description search/markdown:
+  Lowercases description/lines and runs link regex twice per frame. Cache per
+  description/search draft if profiling shows it matters.
+
+[tech-debt] src/app/mod.rs is >1000 lines (CODE_CULTURE wants small logical
+  files or a documented justification in docs). Consider splitting into
+  submodules or documenting why it stays together.
+
+[perf] src/plugins/proxy.rs request():
+  Still linear scan over entries per request; fine for small pools, revisit if
+  pools grow to thousands.

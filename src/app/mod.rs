@@ -751,12 +751,7 @@ impl App {
     }
 
     pub fn delete_event_id(&mut self, id: Uuid) {
-        if let Some(doc) = self
-            .store
-            .load_events()
-            .into_iter()
-            .find(|e| e.info.id == id)
-        {
+        if let Some(doc) = self.events.iter().find(|e| e.info.id == id).cloned() {
             self.push_undo(UndoOp::DeleteEvent(doc));
             self.store.delete_event(id);
         }
@@ -766,12 +761,7 @@ impl App {
     }
 
     pub fn delete_connection_id(&mut self, id: Uuid) {
-        if let Some(doc) = self
-            .store
-            .load_connections()
-            .into_iter()
-            .find(|c| c.info.id == id)
-        {
+        if let Some(doc) = self.connections.iter().find(|c| c.info.id == id).cloned() {
             self.push_undo(UndoOp::DeleteConnection(doc));
             self.store.delete_connection(id);
         }
@@ -786,10 +776,8 @@ impl App {
             return;
         }
         let mut ops: Vec<UndoOp> = Vec::new();
-        for doc in self.store.load_tags() {
-            if ids.contains(&doc.id) {
-                ops.push(UndoOp::DeleteTag(doc));
-            }
+        for doc in self.tags.iter().filter(|t| ids.contains(&t.id)) {
+            ops.push(UndoOp::DeleteTag(doc.clone()));
         }
         for id in &ids {
             self.store.delete_tag(*id);
@@ -803,12 +791,7 @@ impl App {
     }
 
     pub fn update_event(&mut self, id: Uuid, f: impl FnOnce(&mut EventDoc)) {
-        if let Some(mut doc) = self
-            .store
-            .load_events()
-            .into_iter()
-            .find(|e| e.info.id == id)
-        {
+        if let Some(mut doc) = self.events.iter().find(|e| e.info.id == id).cloned() {
             self.push_undo(UndoOp::Event(doc.clone()));
             f(&mut doc);
             self.store.save_event(&doc);
@@ -817,12 +800,7 @@ impl App {
     }
 
     pub fn update_connection(&mut self, id: Uuid, f: impl FnOnce(&mut ConnectionDoc)) {
-        if let Some(mut doc) = self
-            .store
-            .load_connections()
-            .into_iter()
-            .find(|c| c.info.id == id)
-        {
+        if let Some(mut doc) = self.connections.iter().find(|c| c.info.id == id).cloned() {
             self.push_undo(UndoOp::Connection(doc.clone()));
             f(&mut doc);
             self.store.save_connection(&doc);
@@ -839,59 +817,45 @@ impl App {
     }
 
     pub(super) fn apply_op(&mut self, op: UndoOp) -> Option<UndoOp> {
+        let result = self.apply_op_raw(op);
+        if result.is_some() {
+            self.reload();
+        }
+        result
+    }
+
+    /// Apply one undo/redo op without reloading; `apply_op` reloads once at the end
+    /// so composite `Multi` operations avoid repeated full-table reloads.
+    fn apply_op_raw(&mut self, op: UndoOp) -> Option<UndoOp> {
         match op {
             UndoOp::Event(before) => {
                 let id = before.info.id;
-                if let Some(doc) = self
-                    .store
-                    .load_events()
-                    .into_iter()
-                    .find(|e| e.info.id == id)
-                {
+                if let Some(doc) = self.events.iter().find(|e| e.info.id == id).cloned() {
                     let inverse = UndoOp::Event(doc);
                     self.store.save_event(&before);
-                    self.reload();
                     return Some(inverse);
                 }
                 None
             }
             UndoOp::Connection(before) => {
                 let id = before.info.id;
-                if let Some(doc) = self
-                    .store
-                    .load_connections()
-                    .into_iter()
-                    .find(|c| c.info.id == id)
-                {
+                if let Some(doc) = self.connections.iter().find(|c| c.info.id == id).cloned() {
                     let inverse = UndoOp::Connection(doc);
                     self.store.save_connection(&before);
-                    self.reload();
                     return Some(inverse);
                 }
                 None
             }
             UndoOp::CreateEvent(id) => {
-                if let Some(doc) = self
-                    .store
-                    .load_events()
-                    .into_iter()
-                    .find(|e| e.info.id == id)
-                {
+                if let Some(doc) = self.events.iter().find(|e| e.info.id == id).cloned() {
                     self.store.delete_event(id);
-                    self.reload();
                     return Some(UndoOp::DeleteEvent(doc));
                 }
                 None
             }
             UndoOp::CreateConnection(id) => {
-                if let Some(doc) = self
-                    .store
-                    .load_connections()
-                    .into_iter()
-                    .find(|c| c.info.id == id)
-                {
+                if let Some(doc) = self.connections.iter().find(|c| c.info.id == id).cloned() {
                     self.store.delete_connection(id);
-                    self.reload();
                     return Some(UndoOp::DeleteConnection(doc));
                 }
                 None
@@ -899,24 +863,16 @@ impl App {
             UndoOp::DeleteEvent(doc) => {
                 let id = doc.info.id;
                 self.store.save_event(&doc);
-                self.reload();
                 Some(UndoOp::CreateEvent(id))
             }
             UndoOp::DeleteConnection(doc) => {
                 let id = doc.info.id;
                 self.store.save_connection(&doc);
-                self.reload();
                 Some(UndoOp::CreateConnection(id))
             }
             UndoOp::CreateTag(id) => {
-                if let Some(doc) = self
-                    .store
-                    .load_tags()
-                    .into_iter()
-                    .find(|t| t.id == id)
-                {
+                if let Some(doc) = self.tags.iter().find(|t| t.id == id).cloned() {
                     self.store.delete_tag(id);
-                    self.reload();
                     return Some(UndoOp::DeleteTag(doc));
                 }
                 None
@@ -924,13 +880,12 @@ impl App {
             UndoOp::DeleteTag(doc) => {
                 let id = doc.id;
                 self.store.save_tag(&doc);
-                self.reload();
                 Some(UndoOp::CreateTag(id))
             }
             UndoOp::Multi(ops) => {
                 let mut inverses = Vec::new();
                 for op in ops {
-                    if let Some(inv) = self.apply_op(op) {
+                    if let Some(inv) = self.apply_op_raw(op) {
                         inverses.push(inv);
                     }
                 }
@@ -947,7 +902,7 @@ impl App {
 
     // Delete everything in the current multi-selection as one undo step.
     pub(super) fn delete_selected(&mut self) {
-        let ev_ids: Vec<Uuid> = self
+        let ev_ids: HashSet<Uuid> = self
             .selected
             .iter()
             .chain(self.extra_selected.iter())
@@ -959,7 +914,7 @@ impl App {
                 }
             })
             .collect();
-        let conn_ids: Vec<Uuid> = self
+        let conn_ids: HashSet<Uuid> = self
             .selected
             .iter()
             .chain(self.extra_selected.iter())
@@ -975,18 +930,29 @@ impl App {
             return;
         }
 
+        let ev_docs: Vec<EventDoc> = self
+            .events
+            .iter()
+            .filter(|e| ev_ids.contains(&e.info.id))
+            .cloned()
+            .collect();
+        let conn_docs: Vec<ConnectionDoc> = self
+            .connections
+            .iter()
+            .filter(|c| conn_ids.contains(&c.info.id))
+            .cloned()
+            .collect();
+
         let mut ops: Vec<UndoOp> = Vec::new();
-        for doc in self.store.load_events() {
-            if ev_ids.contains(&doc.info.id) {
-                ops.push(UndoOp::DeleteEvent(doc.clone()));
-                self.store.delete_event(doc.info.id);
-            }
+        for doc in ev_docs {
+            let id = doc.info.id;
+            ops.push(UndoOp::DeleteEvent(doc));
+            self.store.delete_event(id);
         }
-        for doc in self.store.load_connections() {
-            if conn_ids.contains(&doc.info.id) {
-                ops.push(UndoOp::DeleteConnection(doc.clone()));
-                self.store.delete_connection(doc.info.id);
-            }
+        for doc in conn_docs {
+            let id = doc.info.id;
+            ops.push(UndoOp::DeleteConnection(doc));
+            self.store.delete_connection(id);
         }
         if !ops.is_empty() {
             self.push_undo(UndoOp::Multi(ops));
@@ -1098,6 +1064,7 @@ impl App {
         };
         let id = source.id;
         self.store.save_source(&source);
+        self.sources.push(source);
         id
     }
 
@@ -1140,18 +1107,20 @@ impl App {
         let plugin_tag =
             plugin_id.map(|pid| self.find_or_create_tag_unordered(&format!("plugin::{pid}")));
 
-        if let Some(mut doc) = self
-            .store
-            .load_sources()
-            .into_iter()
+        let updated_source = self
+            .sources
+            .iter_mut()
             .find(|s| s.id == source_id)
-        {
-            doc.last_synced = Some(now);
-            if let Some(tid) = plugin_tag {
-                if tid != Uuid::nil() {
-                    doc.tags.insert(tid);
+            .map(|doc| {
+                doc.last_synced = Some(now);
+                if let Some(tid) = plugin_tag {
+                    if tid != Uuid::nil() {
+                        doc.tags.insert(tid);
+                    }
                 }
-            }
+                doc.clone()
+            });
+        if let Some(doc) = updated_source {
             self.store.save_source(&doc);
         }
 
@@ -1170,7 +1139,7 @@ impl App {
             self.insert_import_tags(&mut tags_set, &ev_import.tags);
             if let Some(&uid) = existing_ids.get(&ev_import.name) {
                 name_to_uuid.insert(ev_import.name, uid);
-                if let Some(mut ev) = self.store.load_events().into_iter().find(|e| e.info.id == uid) {
+                if let Some(mut ev) = self.events.iter().find(|e| e.info.id == uid).cloned() {
                     ev.time = ev_import.time;
                     ev.info.description = ev_import.description;
                     ev.info.tags = tags_set;
@@ -1195,6 +1164,7 @@ impl App {
             }
         }
 
+        self.reload();
         (events_added, connections_added)
     }
 

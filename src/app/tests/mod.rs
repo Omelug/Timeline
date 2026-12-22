@@ -8,6 +8,8 @@ pub(super) mod test_panel;
 #[cfg(test)] mod right_panel;
 #[cfg(test)] mod description_search;
 #[cfg(test)] mod sources;
+#[cfg(test)] mod selection;
+#[cfg(test)] mod imports;
 #[cfg(test)] mod run_scenarios;
 #[cfg(test)] mod web_snapshot;
 
