@@ -36,7 +36,7 @@ impl App {
         self.profiler.record("timeline.draw", t.elapsed());
     }
 
-    fn rebuild_timeline_cache(&mut self) {
+    pub(super) fn rebuild_timeline_cache(&mut self) {
         // ── 1. Sort visible events ────────────────────────────────────────────
         let mut sorted: Vec<(usize, &EventDoc)> = self
             .events
@@ -153,11 +153,24 @@ impl App {
         self.timeline_cache_src_rows = src_input.into_iter().collect();
         self.timeline_cache_conn_rows = conn_rows_new;
 
-        // ── 6. Cache per-row primary lanes and DAG edges ──────────────────────
+        // ── 6. Cache per-row primary lanes, source columns and DAG edges ──────
         // The layout only depends on cached row/slot geometry, so it never needs
         // to be recomputed while scrolling/panning.
         let orphan_col = self.timeline_cache_orphan_col;
         let src_lane_map = &self.timeline_cache_src_lane_map;
+        let ev_src_cols: Vec<Vec<(Uuid, usize)>> = sorted
+            .iter()
+            .map(|(_, ev)| {
+                let mut cols: Vec<(Uuid, usize)> = ev
+                    .sources
+                    .iter()
+                    .filter_map(|sid| src_lane_map.get(sid).map(|&c| (*sid, c)))
+                    .collect();
+                cols.sort_unstable_by_key(|(_, c)| *c);
+                cols.dedup_by_key(|(_, c)| *c);
+                cols
+            })
+            .collect();
         let primary_cols: Vec<usize> = sorted
             .iter()
             .map(|(_, ev)| primary_slot(ev, src_lane_map, orphan_col))
@@ -181,6 +194,33 @@ impl App {
         }
         self.timeline_cache_primary_cols = primary_cols;
         self.timeline_cache_edges = edges;
+        self.timeline_cache_ev_src_cols = ev_src_cols;
+        self.timeline_cache_src_colors = self.source_color_map();
+        self.timeline_cache_visible_src_indices = self
+            .sources
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| self.timeline_cache_src_lane_map.contains_key(&s.id))
+            .map(|(i, _)| i)
+            .collect();
+        self.timeline_cache_conn_colors = visible_conns
+            .iter()
+            .enumerate()
+            .map(|(li, (_, c))| {
+                let color = self
+                    .conn_types
+                    .iter()
+                    .find(|ct| ct.id == c.connection_type)
+                    .map(|ct| Color32::from_rgb(ct.color[0], ct.color[1], ct.color[2]))
+                    .unwrap_or(LANE_COLORS[li % LANE_COLORS.len()]);
+                (c.info.id, color)
+            })
+            .collect();
+        self.timeline_cache_event_sources = self
+            .events
+            .iter()
+            .map(|e| (e.info.id, e.sources.clone()))
+            .collect();
 
         self.timeline_cache_version = self.data_version;
         self.timeline_cache_filter = self.filter.clone();
@@ -197,57 +237,10 @@ impl App {
     }
 
     fn draw_timeline(&mut self, ui: &mut egui::Ui, horiz: bool) {
-        // ── Per-frame reference structures ────────────────────────────────────
-        // Cache lookups only; no full-data hash-map rebuilds on every scroll frame.
-        let visible_sources: Vec<&SourceDoc> = self
-            .sources
-            .iter()
-            .filter(|s| self.timeline_cache_src_lane_map.contains_key(&s.id))
-            .collect();
-        let src_color_map = self.source_color_map();
-
-        // Which sources / connection are highlighted by the current selection
-        let sel_src_ids: Option<HashSet<Uuid>> = match self.selected {
-            Some(Selected::Event(id)) => self
-                .events
-                .iter()
-                .find(|e| e.info.id == id)
-                .map(|e| e.sources.iter().copied().collect()),
-            _ => None,
-        };
-        let sel_conn_id: Option<Uuid> = match self.selected {
-            Some(Selected::Connection(id)) => Some(id),
-            _ => None,
-        };
-        let has_sel = sel_src_ids.is_some() || sel_conn_id.is_some();
-        // helper: dim multiplier for a source lane
-        let src_dim = |sid: Uuid| -> f32 {
-            if !has_sel {
-                return 1.0;
-            }
-            if sel_src_ids.as_ref().is_some_and(|ids| ids.contains(&sid)) {
-                1.0
-            } else {
-                0.3
-            }
-        };
-        // selected event has no sources → it's orphan → keep orphan lane bright
-        let orphan_dim: f32 = if has_sel && sel_src_ids.as_ref().is_some_and(|ids| !ids.is_empty())
-        {
-            0.3
-        } else {
-            1.0
-        };
-
-        let visible_conns: Vec<&ConnectionDoc> = self
-            .timeline_cache_conn_indices
-            .iter()
-            .filter_map(|&i| self.connections.get(i))
-            .collect();
-
         // ── Layout constants ──────────────────────────────────────────────────
         let num_slots = self.timeline_cache_total_cols;
-        let has_lanes = !visible_sources.is_empty() || !visible_conns.is_empty();
+        let has_lanes = !self.timeline_cache_visible_src_indices.is_empty()
+            || !self.timeline_cache_conn_indices.is_empty();
         let orphan_col = self.timeline_cache_orphan_col;
 
         let slot_gap = 20.0_f32;
@@ -302,6 +295,37 @@ impl App {
             let primary_cols = &self.timeline_cache_primary_cols;
             let edges = &self.timeline_cache_edges;
             let conflict_ids = &self.conflict_ids;
+            let visible_source_indices = &self.timeline_cache_visible_src_indices;
+            let src_color_map = &self.timeline_cache_src_colors;
+            let conn_colors = &self.timeline_cache_conn_colors;
+            let ev_src_cols_cache = &self.timeline_cache_ev_src_cols;
+
+            // Which sources / connection are highlighted by the current selection
+            let sel_event_sources = match self.selected {
+                Some(Selected::Event(id)) => self.timeline_cache_event_sources.get(&id),
+                _ => None,
+            };
+            let sel_conn_id: Option<Uuid> = match self.selected {
+                Some(Selected::Connection(id)) => Some(id),
+                _ => None,
+            };
+            let has_sel = sel_event_sources.is_some() || sel_conn_id.is_some();
+            let src_dim = |sid: Uuid| -> f32 {
+                if !has_sel {
+                    return 1.0;
+                }
+                if sel_event_sources.is_some_and(|ids| ids.contains(&sid)) {
+                    1.0
+                } else {
+                    0.3
+                }
+            };
+            let orphan_dim: f32 =
+                if has_sel && sel_event_sources.is_some_and(|ids| !ids.is_empty()) {
+                    0.3
+                } else {
+                    1.0
+                };
 
             // Visible row range for virtualization
             let (row_min, row_max) = if n_events == 0 {
@@ -342,7 +366,10 @@ impl App {
                 |first: usize, last: usize| -> bool { last >= row_min && first <= row_max };
 
             // ── Source lane lines ─────────────────────────────────────────────
-            for src in &visible_sources {
+            for &src_idx in visible_source_indices {
+                let Some(src) = self.sources.get(src_idx) else {
+                    continue;
+                };
                 let col = match src_lane_map.get(&src.id) {
                     Some(&c) => c,
                     None => continue,
@@ -409,7 +436,10 @@ impl App {
 
             // ── Connection lanes ──────────────────────────────────────────────
             let empty_rows: &[usize] = &[];
-            for (li, conn) in visible_conns.iter().enumerate() {
+            for &conn_idx in &self.timeline_cache_conn_indices {
+                let Some(conn) = self.connections.get(conn_idx) else {
+                    continue;
+                };
                 let cs = match conn_col_map.get(&conn.info.id) {
                     Some(&c) => c,
                     None => continue,
@@ -423,12 +453,10 @@ impl App {
                 } else {
                     1.0
                 };
-                let ct_color = self
-                    .conn_types
-                    .iter()
-                    .find(|ct| ct.id == conn.connection_type)
-                    .map(|ct| Color32::from_rgb(ct.color[0], ct.color[1], ct.color[2]))
-                    .unwrap_or(LANE_COLORS[li % LANE_COLORS.len()])
+                let ct_color = conn_colors
+                    .get(&conn.info.id)
+                    .copied()
+                    .unwrap_or(LANE_COLORS[0])
                     .linear_multiply(conn_dim);
                 let slot_vis = slot_visible(cs);
 
@@ -527,14 +555,11 @@ impl App {
                 let is_conflict = conflict_ids.contains(&ev.info.id);
                 let ev_id = ev.info.id;
 
-                // Visible source columns for this event (sorted by column)
-                let mut ev_src_cols: Vec<(Uuid, usize)> = ev
-                    .sources
-                    .iter()
-                    .filter_map(|sid| src_lane_map.get(sid).map(|&c| (*sid, c)))
-                    .collect();
-                ev_src_cols.sort_unstable_by_key(|(_, c)| *c);
-                ev_src_cols.dedup_by_key(|(_, c)| *c);
+                // Cached visible source columns for this event (sorted by column)
+                let ev_src_cols: &[(Uuid, usize)] = ev_src_cols_cache
+                    .get(row)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
 
                 // Per-event lane dim: bright if any of the event's sources is selected
                 let lane_dim = if !has_sel {
@@ -545,15 +570,13 @@ impl App {
                 } else if ev_src_cols.is_empty() {
                     // orphan event
                     orphan_dim
+                } else if ev_src_cols
+                    .iter()
+                    .any(|(sid, _)| sel_event_sources.is_some_and(|ids| ids.contains(sid)))
+                {
+                    1.0
                 } else {
-                    if ev_src_cols
-                        .iter()
-                        .any(|(sid, _)| sel_src_ids.as_ref().is_some_and(|ids| ids.contains(sid)))
-                    {
-                        1.0
-                    } else {
-                        0.3
-                    }
+                    0.3
                 };
 
                 let (primary_col, primary_color) = if let Some(&(sid, col)) = ev_src_cols.first() {

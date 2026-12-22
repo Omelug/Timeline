@@ -35,7 +35,8 @@ eframe/glow (X11/Wayland/EGL/GL headers, pkg-config).
 | `src/app/tests/ordering.rs` | Ordering edges integration with sort and cycle conflicts |
 | `src/app/tests/tags.rs` | Tag creation and persistence on events |
 | `src/app/tests/selection.rs` | `PanelSel` click semantics, undo-stack eviction cap, multi-delete as one undo step, select-all visible, `fmt_time` |
-| `src/app/tests/imports.rs` | Plugin re-import updates existing events/source, multi-import cross-source connections, source reuse for same `source_id`, source stamping |
+| `src/app/tests/imports.rs` | Plugin re-import updates existing events/source/connections, multi-import cross-source connections, source reuse for same `source_id`, source stamping |
+| `src/app/tests/timeline.rs` | Timeline cache invalidation/rebuild after event/connection create and clear |
 | `src/app/tests/right_panel.rs` | UI right-panel width regression tests using `egui::Context` |
 | `src/app/tests/scenarios.rs` | Headless execution of all steps in `scenarios::ALL` |
 | `src/snapshot.rs` (`snapshot::tests`) | JSON snapshot roundtrip, missing-field defaults, `bonsai_key` omitted, `from_store` copies collections |

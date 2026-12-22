@@ -21,3 +21,20 @@ Done (2026-12-22 code audit)
 - keybinds: roundtrip/default/display tests added
 - app tests: selection/PanelSel/undo cap/multi-delete/select-all/fmt_time tests;
   plugin reimport/source dedup/multi-import tests; testing docs updated
+
+Follow-up fixes from TODO answers (2026-12-22):
+- proxy report_error: error_count keeps incrementing after broken; constants
+  PROXY_BROKEN_ERRORS/PROXY_MIN_SCORE; test asserts count
+- proxy writer: tied to current project path; switching project closes old
+  writer thread (drains queue) and starts a new writer for the new proxy.sqlite
+- import_from_plugin_multi: updates existing events by (source_id, name) with
+  time/description/tags, writes description, dedups/updates matching
+  connections by name+event set; docs updated; reimport test added
+- canvas: moved per-frame rebuilds into timeline cache (visible source
+  indices, source/connection colors, per-row source columns, event->sources
+  map); connection colors and visible sources no longer rebuilt on draw
+- tags_panel: cached tags cache index and filtered view (rows/list/order) keyed
+  by data version, search query, tree/list mode and collapsed set
+- test scenario "Events + connection": events now timed so timeline shows them;
+  scenario asserts timeline cache has 2 events + 1 connection; added timeline
+  cache invalidation test

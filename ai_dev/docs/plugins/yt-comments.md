@@ -21,6 +21,7 @@ Source: [`plugins/yt_comments`](../../../plugins/yt_comments) · user docs:
   - Each `@handle` mention (`@[\w-]+`) creates a `ConnectionImport` named
     `"<author> @handle"` with empty tags and `event_names = [comment event name]`.
   - Import through `import_from_plugin_multi`; all sources receive
-    `plugin::yt_comments` tag. Re-import does not deduplicate events.
+    `plugin::yt_comments` tag. Re-import updates existing events/connections in
+    place instead of creating duplicates.
   - Network/API calls run synchronously in the UI thread (UI blocks during import).
 - API errors are parsed from JSON `error.message` and returned as strings.

@@ -373,6 +373,11 @@ pub struct App {
     pub(super) timeline_cache_conn_rows: HashMap<Uuid, Vec<usize>>,
     pub(super) timeline_cache_primary_cols: Vec<usize>, // aligned with timeline_cache_ids
     pub(super) timeline_cache_edges: Vec<TimelineEdge>,
+    pub(super) timeline_cache_visible_src_indices: Vec<usize>,
+    pub(super) timeline_cache_src_colors: HashMap<Uuid, Color32>,
+    pub(super) timeline_cache_conn_colors: HashMap<Uuid, Color32>,
+    pub(super) timeline_cache_ev_src_cols: Vec<Vec<(Uuid, usize)>>, // aligned with rows
+    pub(super) timeline_cache_event_sources: HashMap<Uuid, HashSet<Uuid>>,
     pub(super) timeline_cache_version: u64,
     pub(super) timeline_cache_filter: FilterState,
 
@@ -387,6 +392,14 @@ pub struct App {
     pub(super) tags_cache_version: u64,
     // (id, full_name, bg, text_color, event_count, conn_count)
     pub(super) tags_cache: Vec<TagCacheEntry>,
+    pub(super) tags_cache_index: HashMap<Uuid, usize>,
+    pub(super) tags_view_cache_version: u64,
+    pub(super) tags_view_cache_query: String,
+    pub(super) tags_view_cache_tree: bool,
+    pub(super) tags_view_cache_collapsed: HashSet<Uuid>,
+    pub(super) tags_view_cache_tree_rows: Vec<tags::TagTreeRow>,
+    pub(super) tags_view_cache_list_ids: Vec<Uuid>,
+    pub(super) tags_view_cache_ordered_ids: Vec<Uuid>,
 }
 
 // Free function so canvas.rs can call with explicit field refs (avoids &mut self conflict
@@ -538,6 +551,11 @@ impl App {
             timeline_cache_conn_rows: HashMap::new(),
             timeline_cache_primary_cols: Vec::new(),
             timeline_cache_edges: Vec::new(),
+            timeline_cache_visible_src_indices: Vec::new(),
+            timeline_cache_src_colors: HashMap::new(),
+            timeline_cache_conn_colors: HashMap::new(),
+            timeline_cache_ev_src_cols: Vec::new(),
+            timeline_cache_event_sources: HashMap::new(),
             timeline_cache_version: u64::MAX, // force first build
             timeline_cache_filter: FilterState::show_all(),
             navbar_cache_version: u64::MAX,
@@ -546,6 +564,14 @@ impl App {
             navbar_cache_conns: Vec::new(),
             tags_cache_version: u64::MAX,
             tags_cache: Vec::new(),
+            tags_cache_index: HashMap::new(),
+            tags_view_cache_version: u64::MAX,
+            tags_view_cache_query: String::new(),
+            tags_view_cache_tree: false,
+            tags_view_cache_collapsed: HashSet::new(),
+            tags_view_cache_tree_rows: Vec::new(),
+            tags_view_cache_list_ids: Vec::new(),
+            tags_view_cache_ordered_ids: Vec::new(),
         }
     }
 
@@ -1179,32 +1205,66 @@ impl App {
         let plugin_tag = self.find_or_create_tag_unordered(&format!("plugin::{plugin_id}"));
 
         let mut name_to_uuid: HashMap<String, Uuid> = HashMap::new();
+        let mut existing_ids: HashMap<(Uuid, String), Uuid> = self
+            .events
+            .iter()
+            .flat_map(|e| {
+                e.sources
+                    .iter()
+                    .map(move |sid| ((*sid, e.info.name.clone()), e.info.id))
+            })
+            .collect();
+        let mut event_docs: HashMap<Uuid, EventDoc> = self
+            .events
+            .iter()
+            .map(|e| (e.info.id, e.clone()))
+            .collect();
         let mut source_ids: Vec<Uuid> = Vec::new();
         let mut events_added = 0;
 
         for data in &all_data {
             let source_id = self.ensure_source(&data.source_name, &data.source_id);
-            source_ids.push(source_id);
+            if !source_ids.contains(&source_id) {
+                source_ids.push(source_id);
+            }
 
             for ev in &data.events {
-                let mut doc = EventDoc::new(ev.name.clone(), source_id);
-                doc.time = ev.time;
-                self.insert_import_tags(&mut doc.info.tags, &ev.tags);
-                name_to_uuid.insert(ev.name.clone(), doc.info.id);
-                self.store.save_event(&doc);
-                events_added += 1;
+                let mut tags_set = HashSet::new();
+                self.insert_import_tags(&mut tags_set, &ev.tags);
+                let key = (source_id, ev.name.clone());
+                if let Some(&uid) = existing_ids.get(&key) {
+                    name_to_uuid.insert(ev.name.clone(), uid);
+                    if let Some(doc) = event_docs.get_mut(&uid) {
+                        doc.time = ev.time;
+                        doc.info.description = ev.description.clone();
+                        doc.info.tags = tags_set;
+                        self.store.save_event(doc);
+                    }
+                } else {
+                    let mut doc = EventDoc::new(ev.name.clone(), source_id);
+                    doc.time = ev.time;
+                    doc.info.description = ev.description.clone();
+                    doc.info.tags = tags_set;
+                    let uid = doc.info.id;
+                    existing_ids.insert(key, uid);
+                    name_to_uuid.insert(ev.name.clone(), uid);
+                    event_docs.insert(uid, doc.clone());
+                    self.store.save_event(&doc);
+                    events_added += 1;
+                }
             }
         }
 
         // Stamp plugin tag + last_synced on all created/found sources
         let now = chrono::Utc::now();
-        for mut doc in self.store.load_sources() {
+        for doc in self.sources.iter_mut() {
             if source_ids.contains(&doc.id) {
                 if plugin_tag != Uuid::nil() {
                     doc.tags.insert(plugin_tag);
                 }
                 doc.last_synced = Some(now);
-                self.store.save_source(&doc);
+                let snapshot = doc.clone();
+                self.store.save_source(&snapshot);
             }
         }
 
@@ -1213,8 +1273,37 @@ impl App {
         if let Some(ct) = self.conn_types.first().cloned() {
             for data in &all_data {
                 for ci in &data.connections {
-                    self.save_import_connection(ci, ct.id, &name_to_uuid);
-                    connections_added += 1;
+                    let resolved: HashSet<Uuid> = ci
+                        .event_names
+                        .iter()
+                        .filter_map(|n| name_to_uuid.get(n).copied())
+                        .collect();
+                    let mut tags_set = HashSet::new();
+                    self.insert_import_tags(&mut tags_set, &ci.tags);
+                    if let Some(mut existing) = self
+                        .connections
+                        .iter()
+                        .find(|c| c.info.name == ci.name && c.events == resolved)
+                        .cloned()
+                    {
+                        existing.connection_type = ct.id;
+                        existing.info.tags = tags_set;
+                        self.store.save_connection(&existing);
+                    } else {
+                        let conn = ConnectionDoc {
+                            info: InfoPart {
+                                id: Uuid::new_v4(),
+                                name: ci.name.clone(),
+                                tags: tags_set,
+                                description: String::new(),
+                            },
+                            connection_type: ct.id,
+                            events: resolved,
+                        };
+                        self.store.save_connection(&conn);
+                        self.connections.push(conn);
+                        connections_added += 1;
+                    }
                 }
             }
         }

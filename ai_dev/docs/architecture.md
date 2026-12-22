@@ -135,13 +135,16 @@ serialized to `active_workers.json`; otherwise that file is removed.
 
 - **Timeline cache** (`app/canvas.rs`): rebuilt only when `data_version` or `filter`
   changes. Stores visible events sorted newest-first, event indices/rows, visible
-  compact lane columns, source/connection row lists, primary lane per event, and DAG
-  edge geometry. Rendering is row/slot-virtualized against the scroll clip rect.
+  compact lane columns, source/connection row lists, primary lane and source columns
+  per event, cached source/connection colors, event→source map, and DAG edge
+  geometry. Rendering is row/slot-virtualized against the scroll clip rect.
 - **Navbar cache** (`app/navbar.rs`): rebuilt on data/filter change. Stores sorted
   visible events (with unplaced/conflict/tag-color info) and visible connections
   (including `partial_conn_match`).
 - **Tags cache** (`app/tags.rs`): rebuilt on data change. Stores full tag names,
-  colors, and event/connection usage counts.
+  colors, event/connection usage counts, and a tag-id index. A second view cache is
+  rebuilt only when data, search query, tree/list mode, or collapsed nodes change;
+  it stores filtered tree rows, visible list IDs, and navigation order.
 
 `data_version` is incremented by `reload()`. Collection reloads are full-table scans
 (intended for personal-scale data).

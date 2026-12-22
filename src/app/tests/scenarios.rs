@@ -57,6 +57,10 @@ static CREATE_EVENT_STEPS: &[Step] = &[
 
 // ── Scenario 2: events + connection ──────────────────────────────────────────
 
+fn timestamp(secs: i64) -> Option<chrono::DateTime<chrono::Utc>> {
+    chrono::DateTime::from_timestamp(secs, 0)
+}
+
 static EVENTS_AND_CONNECTION_STEPS: &[Step] = &[
     Step {
         label: "Clear all data",
@@ -64,11 +68,17 @@ static EVENTS_AND_CONNECTION_STEPS: &[Step] = &[
     },
     Step {
         label: "Create event 'Start'",
-        run: |app| { app.create_event("Start".into(), String::new(), None); Ok(()) },
+        run: |app| {
+            app.create_event("Start".into(), String::new(), timestamp(1_700_000_000));
+            Ok(())
+        },
     },
     Step {
         label: "Create event 'End'",
-        run: |app| { app.create_event("End".into(), String::new(), None); Ok(()) },
+        run: |app| {
+            app.create_event("End".into(), String::new(), timestamp(1_700_100_000));
+            Ok(())
+        },
     },
     Step {
         label: "Create connection 'Arc'",
@@ -88,6 +98,19 @@ static EVENTS_AND_CONNECTION_STEPS: &[Step] = &[
         run: |app| {
             let c = app.connections.iter().find(|c| c.info.name == "Arc").ok_or("no Arc")?;
             if c.events.len() == 2 { Ok(()) } else { Err(format!("expected 2 events, got {}", c.events.len())) }
+        },
+    },
+    Step {
+        label: "Assert timeline shows 2 events and connection 'Arc'",
+        run: |app| {
+            app.rebuild_timeline_cache();
+            let events = app.timeline_cache_event_indices.len();
+            let conns = app.timeline_cache_conn_indices.len();
+            if events == 2 && conns == 1 {
+                Ok(())
+            } else {
+                Err(format!("timeline cache has {events} events, {conns} connections"))
+            }
         },
     },
 ];

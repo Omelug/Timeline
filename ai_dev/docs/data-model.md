@@ -254,10 +254,12 @@ Pipeline methods on `App`:
   - Connections: all are inserted as new `ConnectionDoc`s using the first available
     connection type; `event_names` resolve to event UUIDs via this import's map.
 - `import_from_plugin_multi(all_data, plugin_id)` — two-pass import for multiple
-  logical sources (YouTube authors): creates sources/events in pass 1 across all
-  `ImportData`, builds one shared event-name → UUID map so connections can reference
-  events from other sources in pass 2. Stamps plugin tag + `last_synced` on all
-  involved sources. Unlike single import, it always creates new events and does not
-  deduplicate existing events on re-import.
+  logical sources (YouTube authors): pass 1 creates/updates sources and events across
+  all `ImportData`, matching existing events by `(source_id, name)` and overwriting
+  `time`, `description`, `tags` (new events are counted). Builds one shared
+  event-name → UUID map so connections can reference events from other sources in
+  pass 2. Existing connections with the same name and resolved event set are updated
+  (type + tags) instead of duplicated; new ones are counted. Stamps plugin tag +
+  `last_synced` on all involved sources.
 
-Import counts returned are `(events_added, connections_added)`.
+Import counts returned are `(events_added, connections_added)` (new items only).

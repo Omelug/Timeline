@@ -150,7 +150,7 @@ Selection (`request()`):
 - `release(url)` clears `in_use`, stamps `last_used`, increments `wake_count`
   (worker wake-up signal), persists update.
 - `report_error(url)` increments error count/score (min -10); marks `broken` at
-  >= 5 errors; updates per-source stats.
+  >= 5 errors (count keeps incrementing); updates per-source stats.
 - `report_success(url)` marks `connected` and updates source stats.
 - `resolve_auto(auto_url, working_url)` replaces an `auto://` entry with the concrete
   protocol URL that worked.
@@ -161,8 +161,10 @@ Persistence:
 - Tables: `pool_config` (id=1, enabled, min_rest_hours), `proxies`, `proxy_sources`
   (url+source_id), `source_stats` (source_id PK), `list_sources`.
 - Writes are queued through a global `SyncSender<DbOp>` (capacity 50,000) to a
-  background "proxy-db" writer thread that batches ops in a transaction. `load(path)`
-  starts the writer thread once and reads state into the global pool.
+  background "proxy-db" writer thread that batches ops in a transaction and opens
+  its SQLite pool lazily on the first write. `load(path)` reads state into the global
+  pool; if `path` differs from the writer's current database (project switch), the
+  old writer is closed and a new one is started for the new project.
 - `save(path, enabled, Vec<String>)` updates enabled + replaces proxies preserving
   per-URL stats/sources when possible.
 - `merge(path, proxies)` adds new URLs without removing existing ones.

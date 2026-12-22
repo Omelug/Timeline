@@ -89,6 +89,9 @@ pub fn source_id_for_url(url: &str) -> String {
     format!("{}_{:08x}", domain, h.finish() as u32)
 }
 
+const PROXY_BROKEN_ERRORS: i32 = 5;
+const PROXY_MIN_SCORE: i32 = -10;
+
 impl ProxyPool {
     fn new() -> Self {
         Self {
@@ -171,13 +174,10 @@ impl ProxyPool {
             return;
         };
         e.error_count += 1;
-        e.score = (e.score - 1).max(-10);
-        let just_broken = e.error_count >= 5 && !e.broken;
-        if e.error_count >= 5 {
+        e.score = (e.score - 1).max(PROXY_MIN_SCORE);
+        let just_broken = e.error_count >= PROXY_BROKEN_ERRORS && !e.broken;
+        if e.error_count >= PROXY_BROKEN_ERRORS {
             e.broken = true;
-            if e.error_count > 0 {
-                e.error_count -= 1;
-            }
         }
         db_send(DbOp::UpdateProxy {
             url: e.url.clone(),
@@ -344,11 +344,50 @@ enum DbOp {
     },
 }
 
-static DB_TX: OnceLock<SyncSender<DbOp>> = OnceLock::new();
+struct DbWriter {
+    path: PathBuf,
+    tx: SyncSender<DbOp>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+static DB_WRITER: OnceLock<Mutex<Option<DbWriter>>> = OnceLock::new();
+
+fn db_writer_slot() -> &'static Mutex<Option<DbWriter>> {
+    DB_WRITER.get_or_init(|| Mutex::new(None))
+}
+
+/// Ensure the background writer targets `db_path`. Switching projects drops
+/// the old sender (the old thread finishes queued ops and exits) and starts a
+/// new writer bound to the new project's database.
+fn ensure_writer(db_path: &Path) {
+    let mut guard = db_writer_slot().lock().unwrap();
+    if guard.as_ref().is_some_and(|w| w.path == db_path) {
+        return;
+    }
+    if let Some(old) = guard.take() {
+        drop(old.tx);
+        if let Some(handle) = old.handle {
+            let _ = handle.join();
+        }
+    }
+    let (tx, rx) = mpsc::sync_channel(50_000);
+    let path = db_path.to_path_buf();
+    let writer_path = path.clone();
+    let handle = std::thread::Builder::new()
+        .name("proxy-db".into())
+        .spawn(move || db_writer_loop(rx, writer_path))
+        .expect("spawn proxy db writer");
+    *guard = Some(DbWriter {
+        path,
+        tx,
+        handle: Some(handle),
+    });
+}
 
 fn db_send(op: DbOp) {
-    if let Some(tx) = DB_TX.get() {
-        tx.try_send(op).ok();
+    let guard = db_writer_slot().lock().unwrap();
+    if let Some(writer) = guard.as_ref() {
+        writer.tx.try_send(op).ok();
     }
 }
 
@@ -563,17 +602,7 @@ pub fn load(project_path: &Path) {
     std::fs::create_dir_all(project_path).ok();
     let db_path = project_path.join("proxy.sqlite");
 
-    // Start writer thread once
-    if DB_TX.get().is_none() {
-        let (tx, rx) = mpsc::sync_channel(50_000);
-        if DB_TX.set(tx).is_ok() {
-            let path = db_path.clone();
-            std::thread::Builder::new()
-                .name("proxy-db".into())
-                .spawn(move || db_writer_loop(rx, path))
-                .expect("spawn proxy db writer");
-        }
-    }
+    ensure_writer(&db_path);
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1073,7 +1102,8 @@ http://user:pass@1.2.3.4
         }
         let e = &p.entries[0];
         assert!(e.broken);
-        assert_eq!(e.score, -10);
+        assert_eq!(e.error_count, 12);
+        assert_eq!(e.score, PROXY_MIN_SCORE);
         let st = p.source_stats.get("src").unwrap();
         assert_eq!(st.errors, 12);
         assert_eq!(st.broken, 1);

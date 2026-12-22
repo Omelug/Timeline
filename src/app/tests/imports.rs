@@ -135,6 +135,60 @@ fn import_multi_resolves_cross_source_connections_and_stamps_sources() {
 }
 
 #[test]
+fn import_multi_reimport_updates_existing_events_and_connections() {
+    let (mut app, dir) = temp_app();
+    let t1 = DateTime::from_timestamp(1_000, 0).unwrap();
+    let t2 = DateTime::from_timestamp(2_000, 0).unwrap();
+    let make_data = |time, description, tags: &[&str], conn_tags: &[&str]| ImportData {
+        source_name: "Author".into(),
+        source_id: "yt-a".into(),
+        events: vec![
+            event("Video A", Some(time), tags, description),
+            event("Video B", None, &[], ""),
+        ],
+        connections: vec![ConnectionImport {
+            name: "Reply".into(),
+            tags: conn_tags.iter().map(|s| (*s).into()).collect(),
+            event_names: vec!["Video A".into(), "Video B".into()],
+        }],
+    };
+
+    let (added, conns) = app.import_from_plugin_multi(
+        vec![make_data(t1, "old", &["yt::old"], &["yt::old"])],
+        "yt_comments",
+    );
+    assert_eq!((added, conns), (2, 1));
+    let ids: Vec<Uuid> = app.events().iter().map(|e| e.info.id).collect();
+    let conn_id = app.connections()[0].info.id;
+
+    let (added, conns) = app.import_from_plugin_multi(
+        vec![make_data(t2, "new", &["yt::new"], &["yt::new"])],
+        "yt_comments",
+    );
+    assert_eq!((added, conns), (0, 0));
+    assert_eq!(app.events().len(), 2);
+    assert_eq!(app.connections().len(), 1);
+
+    let updated_ids: Vec<Uuid> = app.events().iter().map(|e| e.info.id).collect();
+    assert_eq!(updated_ids, ids);
+    let video_a = app
+        .events()
+        .iter()
+        .find(|e| e.info.name == "Video A")
+        .unwrap();
+    assert_eq!(video_a.time, Some(t2));
+    assert_eq!(video_a.info.description, "new");
+    assert!(video_a.info.tags.contains(&tag_id(&app, "yt::new").unwrap()));
+    assert!(!video_a.info.tags.contains(&tag_id(&app, "yt::old").unwrap()));
+
+    let conn = &app.connections()[0];
+    assert_eq!(conn.info.id, conn_id);
+    assert!(conn.info.tags.contains(&tag_id(&app, "yt::new").unwrap()));
+    assert!(!conn.info.tags.contains(&tag_id(&app, "yt::old").unwrap()));
+    cleanup(dir);
+}
+
+#[test]
 fn import_multi_reuses_source_for_same_source_id() {
     let (mut app, dir) = temp_app();
     let all_data = vec![

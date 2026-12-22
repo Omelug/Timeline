@@ -5,7 +5,7 @@ const MAX_RENDERED: usize = 300;
 
 /// One visible row of the hierarchical tag tree in the Tags panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct TagTreeRow {
+pub struct TagTreeRow {
     pub id: Uuid,
     pub depth: usize,
     pub has_children: bool,
@@ -207,51 +207,73 @@ impl App {
                     )
                 })
                 .collect();
+            self.tags_cache_index = self
+                .tags_cache
+                .iter()
+                .enumerate()
+                .map(|(i, e)| (e.0, i))
+                .collect();
             self.tags_cache_version = self.data_version;
         }
 
-        let query = self.tag_search.to_lowercase();
-        let query_active = !query.is_empty();
-        let matched: Option<HashSet<Uuid>> = if query_active {
-            Some(
-                self.tags_cache
+        // Cache filtered rows/list for the current search, view mode and collapse state.
+        if self.tags_view_cache_version != self.data_version
+            || self.tags_view_cache_query != self.tag_search
+            || self.tags_view_cache_tree != self.tag_view_tree
+            || self.tags_view_cache_collapsed != self.tag_tree_collapsed
+        {
+            let query = self.tag_search.to_lowercase();
+            let query_active = !query.is_empty();
+            let matched: Option<HashSet<Uuid>> = if query_active {
+                Some(
+                    self.tags_cache
+                        .iter()
+                        .filter(|(_, full, ..)| full.to_lowercase().contains(&query))
+                        .map(|(id, ..)| *id)
+                        .collect(),
+                )
+            } else {
+                None
+            };
+            if self.tag_view_tree {
+                let rows = build_tag_tree(
+                    &self.tags,
+                    matched.as_ref(),
+                    &self.tag_tree_collapsed,
+                    query_active,
+                );
+                self.tags_view_cache_ordered_ids = rows.iter().map(|r| r.id).collect();
+                self.tags_view_cache_tree_rows = rows;
+                self.tags_view_cache_list_ids = Vec::new();
+            } else {
+                let list_ids: Vec<Uuid> = self
+                    .tags_cache
                     .iter()
-                    .filter(|(_, full, ..)| full.to_lowercase().contains(&query))
+                    .filter(|(_, full, ..)| {
+                        !query_active || full.to_lowercase().contains(&query)
+                    })
                     .map(|(id, ..)| *id)
-                    .collect(),
-            )
-        } else {
-            None
-        };
+                    .collect();
+                self.tags_view_cache_tree_rows = Vec::new();
+                self.tags_view_cache_ordered_ids = list_ids.clone();
+                self.tags_view_cache_list_ids = list_ids;
+            }
+            self.tags_view_cache_version = self.data_version;
+            self.tags_view_cache_query = self.tag_search.clone();
+            self.tags_view_cache_tree = self.tag_view_tree;
+            self.tags_view_cache_collapsed = self.tag_tree_collapsed.clone();
+        }
+
         let tree_view = self.tag_view_tree;
-        let tree_rows: Vec<TagTreeRow> = if tree_view {
-            build_tag_tree(
-                &self.tags,
-                matched.as_ref(),
-                &self.tag_tree_collapsed,
-                query_active,
-            )
-        } else {
-            Vec::new()
-        };
-        let list_ids: Vec<Uuid> = if tree_view {
-            Vec::new()
-        } else {
-            self.tags_cache
-                .iter()
-                .filter(|(_, full, ..)| !query_active || full.to_lowercase().contains(&query))
-                .map(|(id, ..)| *id)
-                .collect()
-        };
+        let tree_rows = std::mem::take(&mut self.tags_view_cache_tree_rows);
+        let list_ids = std::mem::take(&mut self.tags_view_cache_list_ids);
+        let ordered_ids = std::mem::take(&mut self.tags_view_cache_ordered_ids);
+        let tags_cache = std::mem::take(&mut self.tags_cache);
+        let tags_cache_index = std::mem::take(&mut self.tags_cache_index);
         let total_visible = if tree_view {
             tree_rows.len()
         } else {
             list_ids.len()
-        };
-        let ordered_ids: Vec<Uuid> = if tree_view {
-            tree_rows.iter().map(|r| r.id).collect()
-        } else {
-            list_ids.clone()
         };
 
         let mut do_edit: Option<Uuid> = None;
@@ -359,19 +381,16 @@ impl App {
             ui.separator();
 
             let capped = total_visible.min(MAX_RENDERED);
-            let cache_by_id: HashMap<Uuid, &TagCacheEntry> =
-                self.tags_cache.iter().map(|e| (e.0, e)).collect();
 
             ScrollArea::vertical().show(ui, |ui| {
                 if tree_view {
                     for row in &tree_rows[..capped] {
-                        let Some((id, full, bg_col, tc_col, event_count, conn_count)) =
-                            cache_by_id.get(&row.id).map(|e| {
-                                (&e.0, &e.1, e.2, e.3, e.4, e.5)
-                            })
-                        else {
+                        let Some(&cache_idx) = tags_cache_index.get(&row.id) else {
                             continue;
                         };
+                        let entry = &tags_cache[cache_idx];
+                        let (id, full, bg_col, tc_col, event_count, conn_count) =
+                            (&entry.0, &entry.1, entry.2, entry.3, entry.4, entry.5);
                         let is_sel = self.tag_panel_sel.is_sel(*id);
 
                         ui.horizontal(|ui| {
@@ -418,13 +437,12 @@ impl App {
                     }
                 } else {
                     for id in &list_ids[..capped] {
-                        let Some((id, full, bg_col, tc_col, event_count, conn_count)) =
-                            cache_by_id.get(id).map(|e| {
-                                (&e.0, &e.1, e.2, e.3, e.4, e.5)
-                            })
-                        else {
+                        let Some(&cache_idx) = tags_cache_index.get(id) else {
                             continue;
                         };
+                        let entry = &tags_cache[cache_idx];
+                        let (id, full, bg_col, tc_col, event_count, conn_count) =
+                            (&entry.0, &entry.1, entry.2, entry.3, entry.4, entry.5);
                         let is_editing = self.tag_edit_id == Some(*id);
                         let is_sel = self.tag_panel_sel.is_sel(*id);
 
@@ -525,6 +543,12 @@ impl App {
                 }
             });
         });
+
+        self.tags_view_cache_tree_rows = tree_rows;
+        self.tags_view_cache_list_ids = list_ids;
+        self.tags_view_cache_ordered_ids = ordered_ids;
+        self.tags_cache = tags_cache;
+        self.tags_cache_index = tags_cache_index;
 
         self.scroll_to_tag = None;
         for id in do_toggle_collapse {

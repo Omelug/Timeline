@@ -78,8 +78,9 @@ The canvas is painted manually with `egui::Painter`:
      row; columns are reused once the previous lane ends (`col_end < first`), earlier
      input priority wins ties. Sources are ordered first, then orphan, then
      connections.
-  6. Cache per-row primary lane and DAG edges (`ev.after` predecessor→event when
-     different primary lanes).
+  6. Cache per-row primary lane, sorted/deduped source columns, source/connection
+     colors, event→sources map, and DAG edges (`ev.after` predecessor→event when
+     different primary lanes), so drawing only does lookups per frame.
 - **Geometry**: `slot_gap = 20`, `step = 34`, `node_r = 7`, `pad = 10`,
   `header = 80` with lanes / `20` without; label gap 8. Vertical mode puts lanes in
   columns and rows top→bottom; horizontal mode rotates the axes (rows left→right,

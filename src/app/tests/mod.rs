@@ -10,6 +10,7 @@ pub(super) mod test_panel;
 #[cfg(test)] mod sources;
 #[cfg(test)] mod selection;
 #[cfg(test)] mod imports;
+#[cfg(test)] mod timeline;
 #[cfg(test)] mod run_scenarios;
 #[cfg(test)] mod web_snapshot;
 
