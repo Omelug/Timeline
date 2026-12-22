@@ -1,5 +1,6 @@
 /target
 /dist
+/index.html
 
-# Claude debug — profiler runtime data
-.claude/debug/profiler/
+# Agent debug — profiler runtime data
+ai_dev/debug/profiler/

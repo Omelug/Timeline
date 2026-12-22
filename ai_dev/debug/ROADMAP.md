@@ -15,7 +15,7 @@ _(add here when spotted during other work)_
 ## Done
 - Color system: muted base colors, dim non-selected lanes when item is selected (`main`)
 - Right panel: prevent content-driven auto-grow (`main`)
-- Profiler: per-panel frame timing → `.claude/debug/profiler/profile_latest.json` (`main`)
+- Profiler: per-panel frame timing → `ai_dev/debug/profiler/profile_latest.json` (`main`)
 - Text autocomplete for pickers: all event/before/after/source/connection-event pickers have live filter + red bg + ↑↓ nav + Enter (`main`)
 - Tag autocomplete: ↑↓ navigation + Enter-to-confirm in both event and connection tag pickers (branch: `feat/tag-autocomplete`)
 - Unit tests: graph_layout column-assignment (7 tests) + connection_visible (4 tests) + import fix (branch: `feat/unit-tests`, 48 total)

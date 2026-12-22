@@ -11,7 +11,7 @@ the native binary from `plugins/`.
 `src/main.rs` delegates to `web_entry::run()`, which starts `eframe::run_native` with
 `app::App::new`. The default window is 1280×720 and titled `Timeline` (the title is
 updated every frame with the current project path). The web build uses `src/web.rs`
-(`#[wasm_bindgen(start)]`) and `index.html` via Trunk. Native-only modules are gated
+(`#[wasm_bindgen(start)]`) and a generated `target/index.html` via Trunk. Native-only modules are gated
 with `cfg(not(target_arch = "wasm32"))`.
 
 ```
@@ -92,7 +92,7 @@ Key state groups:
 4. Loads `proxy.sqlite` (`proxy::load`), `keybinds.json`, `plugin_settings.json`,
    `app_settings.json`.
 5. Creates a `Profiler` writing to `$TIMELINE_DEBUG_DIR/profiler/profile_latest.json`
-   or `<project>/.claude/debug/profiler/profile_latest.json`.
+   or `<project>/ai_dev/debug/profiler/profile_latest.json`.
 6. Calls `reload()`.
 7. If `app_settings.restart_workers_on_startup` is true, restores workers from
    `active_workers.json` via each plugin's `try_respawn` with `start_paused(true)`.
@@ -160,7 +160,7 @@ A project directory contains:
 | `app_settings.json` | `app/mod.rs` | App settings (e.g. restart workers) |
 | `active_workers.json` | `app/mod.rs` | Saved active worker descriptors when restart is enabled |
 | `gsmarena_api_spec_map.toml` (optional) | `spec_map.rs` | Project override for embedded GSMArena tag rules |
-| `.claude/debug/profiler/profile_latest.json` | `profiler.rs` | Latest profiler dump (unless `TIMELINE_DEBUG_DIR` is set) |
+| `ai_dev/debug/profiler/profile_latest.json` | `profiler.rs` | Latest profiler dump (unless `TIMELINE_DEBUG_DIR` is set) |
 
 BonsaiDB primary keys are internal `u64` values from the collection header; app-level
 identifiers are UUIDs embedded in each document. `EventDoc.bonsai_key` is populated on
@@ -182,5 +182,5 @@ configured path every 5 seconds.
 ## Static web build
 
 See [web-export.md](web-export.md) for `make github_page DATA=<project_dir>`, the
-`ProjectSnapshot` format, `Store`/`MemoryStore`, Trunk/index.html, cfg gating, and
+`ProjectSnapshot` format, `Store`/`MemoryStore`, wasm-bindgen/index.html, cfg gating, and
 deployment/limitations.

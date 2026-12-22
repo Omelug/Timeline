@@ -1,9 +1,12 @@
 # Timeline documentation
 
 Technical documentation for contributors and coding agents working on this repository.
+Start with [`../README.md`](../README.md) for the quick context, and read
+[`CODE_CULTURE.md`](CODE_CULTURE.md) for working conventions.
 
 | Document | Covers |
 |----------|--------|
+| [CODE_CULTURE.md](CODE_CULTURE.md) | Working rules for agents: TODO workflow, commits, docs, file size, RustRover MCP |
 | [architecture.md](architecture.md) | Process/entry point, module map, `App` state, update loop, caching, project files on disk, profiler |
 | [data-model.md](data-model.md) | BonsaiDB schema, documents, tags, ordering DAG, filtering, undo/redo, imports |
 | [ui.md](ui.md) | Tabs/panels, timeline canvas layout, navbar, right panel editors, markdown links, keybinds |
@@ -18,5 +21,6 @@ External-facing documentation lives in the repository root and plugin folders:
 
 - `README.md` — user-facing build/run instructions.
 - `plugins/*/README.md` — user documentation embedded into the Plugins panel via `include_str!`.
-- `.claude/debug/ROADMAP.md` — working roadmap and bug/tech-debt list (not an architecture reference).
-- `.claude/debug/profiler/` — runtime profiler output, not source documentation.
+- `doc/TODO.txt` / `doc/TODO_DONE.txt` — open/resolved tasks and issues.
+- `ai_dev/debug/ROADMAP.md` — working roadmap and bug/tech-debt list (not an architecture reference).
+- `ai_dev/debug/profiler/` — runtime profiler output, not source documentation.

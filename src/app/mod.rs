@@ -73,6 +73,8 @@ pub(super) enum UndoOp {
     CreateConnection(Uuid),
     DeleteEvent(EventDoc),
     DeleteConnection(ConnectionDoc),
+    CreateTag(Uuid),
+    DeleteTag(TagDoc),
     Multi(Vec<UndoOp>),
 }
 
@@ -562,7 +564,7 @@ impl App {
         let app_settings = Self::load_app_settings(&path);
         let profiler_path = std::env::var_os("TIMELINE_DEBUG_DIR")
             .map(PathBuf::from)
-            .unwrap_or_else(|| path.join(".claude/debug"))
+            .unwrap_or_else(|| path.join("ai_dev/debug"))
             .join("profiler/profile_latest.json");
 
         let mut app = Self::base(store, path, local_source_id, keybinds);
@@ -778,6 +780,28 @@ impl App {
         self.reload();
     }
 
+    pub fn delete_tags(&mut self, ids: impl IntoIterator<Item = Uuid>) {
+        let ids: HashSet<Uuid> = ids.into_iter().collect();
+        if ids.is_empty() {
+            return;
+        }
+        let mut ops: Vec<UndoOp> = Vec::new();
+        for doc in self.store.load_tags() {
+            if ids.contains(&doc.id) {
+                ops.push(UndoOp::DeleteTag(doc));
+            }
+        }
+        for id in &ids {
+            self.store.delete_tag(*id);
+        }
+        match ops.len() {
+            0 => {}
+            1 => self.push_undo(ops.pop().unwrap()),
+            _ => self.push_undo(UndoOp::Multi(ops)),
+        }
+        self.reload();
+    }
+
     pub fn update_event(&mut self, id: Uuid, f: impl FnOnce(&mut EventDoc)) {
         if let Some(mut doc) = self
             .store
@@ -883,6 +907,25 @@ impl App {
                 self.store.save_connection(&doc);
                 self.reload();
                 Some(UndoOp::CreateConnection(id))
+            }
+            UndoOp::CreateTag(id) => {
+                if let Some(doc) = self
+                    .store
+                    .load_tags()
+                    .into_iter()
+                    .find(|t| t.id == id)
+                {
+                    self.store.delete_tag(id);
+                    self.reload();
+                    return Some(UndoOp::DeleteTag(doc));
+                }
+                None
+            }
+            UndoOp::DeleteTag(doc) => {
+                let id = doc.id;
+                self.store.save_tag(&doc);
+                self.reload();
+                Some(UndoOp::CreateTag(id))
             }
             UndoOp::Multi(ops) => {
                 let mut inverses = Vec::new();

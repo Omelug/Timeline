@@ -333,6 +333,83 @@ fn list_view_style_and_delete_buttons_work() {
 }
 
 #[test]
+fn undo_tag_delete_restores_tag_with_style_and_parent() {
+    let (mut app, dir) = temp_app();
+    let root = app.find_or_create_tag("group");
+    let child = app.find_or_create_tag("group::child");
+    let before = app.tags.iter().find(|t| t.id == child).unwrap().clone();
+    app.store.save_tag(&TagDoc {
+        bg_color: Some([10, 20, 30]),
+        text_color: Some([200, 210, 220]),
+        ..before.clone()
+    });
+    app.reload();
+    let expected = app.tags.iter().find(|t| t.id == child).unwrap().clone();
+
+    app.delete_tags([child]);
+    assert!(!app.tags.iter().any(|t| t.id == child));
+    assert!(app.tags.iter().any(|t| t.id == root));
+
+    app.undo();
+    let restored = app.tags.iter().find(|t| t.id == child).unwrap();
+    assert_eq!(restored, &expected);
+    assert_eq!(restored.prefix, vec![root]);
+
+    // Redo removes it again.
+    app.redo();
+    assert!(!app.tags.iter().any(|t| t.id == child));
+    cleanup(dir);
+}
+
+#[test]
+fn undo_multi_tag_delete_restores_all_in_one_step() {
+    let (mut app, dir) = temp_app();
+    let a = app.find_or_create_tag("alpha");
+    let b = app.find_or_create_tag("beta");
+    let expected: Vec<TagDoc> = app.tags.clone();
+    assert_eq!(expected.len(), 2);
+
+    app.delete_tags([a, b]);
+    assert!(app.tags.is_empty());
+
+    app.undo();
+    let mut restored = app.tags.clone();
+    restored.sort_by_key(|t| t.id);
+    let mut expected_sorted = expected;
+    expected_sorted.sort_by_key(|t| t.id);
+    assert_eq!(restored, expected_sorted);
+
+    // A second undo should not remove either tag.
+    app.undo();
+    assert_eq!(app.tags.len(), 2);
+    cleanup(dir);
+}
+
+#[test]
+fn undo_delete_button_in_tags_panel_restores_tag() {
+    let (mut app, dir) = temp_app();
+    let root = app.find_or_create_tag("group");
+    let child = app.find_or_create_tag("group::child");
+    app.reload();
+    let expected = app.tags.iter().find(|t| t.id == child).unwrap().clone();
+    app.active_tab = crate::app::Tab::Tags;
+    app.tag_view_tree = false;
+
+    let mut ui = UiHarness::new(app);
+    let mut trash = ui.centers("🗑");
+    trash.sort_by(|a, b| a.y.partial_cmp(&b.y).unwrap());
+    assert_eq!(trash.len(), 2);
+    ui.click(trash[1]);
+
+    assert!(!ui.app.tags.iter().any(|t| t.id == child));
+    assert!(ui.app.tags.iter().any(|t| t.id == root));
+
+    ui.app.undo();
+    assert_eq!(ui.app.tags.iter().find(|t| t.id == child), Some(&expected));
+    cleanup(dir);
+}
+
+#[test]
 fn toggle_switches_between_tree_and_list() {
     let (mut app, dir) = temp_app();
     app.find_or_create_tag("group::child");

@@ -2,6 +2,8 @@
 
 Desktop app for managing and visualizing event timelines. Built with [eframe/egui](https://github.com/emilk/egui) and the embedded [BonsaiDB](https://bonsaidb.io/) database.
 
+> **AI / coding agents:** start with [ai_dev/README.md](ai_dev/README.md), then read [ai_dev/docs/CODE_CULTURE.md](ai_dev/docs/CODE_CULTURE.md).
+
 ## Requirements
 
 - [Nix](https://nixos.org/) with flakes enabled, or standard NixOS
@@ -33,18 +35,20 @@ containing `timeline.bonsaidb`):
 ```sh
 rustup target add wasm32-unknown-unknown   # already done in `nix develop`
 make github_page DATA=/path/to/project PUBLIC_URL=/Timeline/
-python3 -m http.server --directory dist
+python3 -m http.server --directory target/web
 ```
 
 `PUBLIC_URL` must match the deployed subpath (for GitHub Pages project sites
-`/repo-name/`; override with `/` for a root/user site). The target builds the WASM
-bundle with Trunk, exports the project to `dist/data.json`, and adds `.nojekyll`.
-Publish `dist/` to GitHub Pages (for example `npx gh-pages -d dist`).
+`/repo-name/`; override with `/` for a root/user site). The target compiles the
+WASM library with `cargo`, generates `timeline.js`/`timeline_bg.wasm` with
+`wasm-bindgen` into `target/web/`, writes the `index.html` page there, exports the
+project to `target/web/data.json`, and adds `.nojekyll`. Publish `target/web/` to
+GitHub Pages (for example `npx gh-pages -d target/web`).
 
 The web build loads the snapshot into memory: viewing, filtering, editing and undo
 work in the browser, but changes are not persisted and plugins/workers are not
 available. The exported `data.json` is publicly accessible. See
-[.claude/docs/web-export.md](.claude/docs/web-export.md) for details.
+[ai_dev/docs/web-export.md](ai_dev/docs/web-export.md) for details.
 
 ## Tests
 
@@ -69,41 +73,50 @@ cargo fmt
 
 ## Documentation
 
-- [Documentation index](.claude/docs/README.md) — architecture, data model, UI, plugins, testing
-- [Architecture](.claude/docs/architecture.md) — module layout, app loop, caches, project files
-- [Plugin guide](.claude/docs/plugins/README.md) — plugin API, workers, proxy pool, built-in plugins
+- [AI / coding-agent guide](ai_dev/README.md) — entry point: quick context, docs index, TODO workflow
+- [Code culture](ai_dev/docs/CODE_CULTURE.md) — working rules and conventions for agents
+- [Documentation index](ai_dev/docs/README.md) — architecture, data model, UI, plugins, testing
 
 ## File tree
 
 ```
 src/
-├── main.rs              — entry point, runs eframe
-├── plugin.rs            — SourcePlugin trait + import data types
+├── lib.rs               — library crate modules
+├── main.rs              — native entry point, runs eframe
+├── web_entry.rs         — native eframe setup
+├── web.rs               — WASM entry point
+├── bin/export.rs        — snapshot exporter CLI
+├── snapshot.rs          — portable project snapshot
+├── store.rs             — store abstraction (BonsaiDB / in-memory)
 ├── model.rs             — document types (EventDoc, ConnectionDoc, TagDoc, …)
-├── db.rs                — BonsaiDB schema, open()
+├── db.rs                — BonsaiDB schema, open_at()
 ├── sort.rs              — Kahn topological sort over before/after DAG
 ├── filter.rs            — tag/name/description filtering
 ├── keybinds.rs          — keybind config
+├── profiler.rs          — frame profiler
+├── plugins/             — SourcePlugin trait, workers, proxy pool, spec rules
 └── app/
-    ├── mod.rs           — App struct, action methods, App::open()
+    ├── mod.rs           — App struct, actions, update loop
     ├── canvas.rs        — timeline canvas (egui Painter)
-    ├── navbar.rs        — left panel: unplaced events + conflicts
-    ├── right_panel.rs   — right panel: markdown editor
-    ├── top_bar.rs       — filter bar + view controls
-    ├── sources_panel.rs — sources list + plugin import UI
+    ├── graph_layout.rs  — compact lane/column assignment
+    ├── navbar.rs        — left panel: filters, events, connections
+    ├── right_panel.rs   — right panel: editors, views, markdown preview
+    ├── top_bar.rs       — tabs and view controls
     ├── tags.rs          — tag management
     ├── connections.rs   — connection type management
+    ├── sources_panel.rs — sources list + plugin import UI
+    ├── plugins_panel.rs — plugins + proxy tabs
+    ├── workers_panel.rs — worker status/logs
     ├── settings.rs      — settings dialog
-    ├── tests.rs         — integration tests
+    └── tests/           — headless integration and UI tests
 
 plugins/                 — plugin source (included via src/plugins/mod.rs)
 ├── txt_source/          — plain-text file importer
 ├── yt_comments/         — YouTube comments via Data API v3
 └── gsmarena_api/        — GSMArena phone catalog via Node.js scraper
 
-doc/
-├── architecture.md
-└── plugin-guide.md
+ai_dev/                  — agent entry point and technical documentation
+doc/                     — TODO.txt / TODO_DONE.txt
 ```
 
 Data is stored in `timeline.bonsaidb` inside the project folder.

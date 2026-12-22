@@ -555,12 +555,8 @@ impl App {
             self.reload();
         }
         if !do_delete.is_empty() {
-            let ids: HashSet<Uuid> = do_delete.into_iter().collect();
-            for id in ids {
-                self.store.delete_tag(id);
-            }
+            self.delete_tags(do_delete);
             self.tag_panel_sel.clear();
-            self.reload();
         }
     }
 }

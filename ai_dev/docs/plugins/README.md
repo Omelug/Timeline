@@ -74,7 +74,7 @@ automatically lists it.
 4. Register in `src/plugins/mod.rs`.
 5. Add tests (pure parsing/logic; mark network tests `#[ignore]`).
 6. Document user behavior in `plugins/my_plugin/README.md` and add a page under
-   `.claude/docs/plugins/` linked from this index.
+   `ai_dev/docs/plugins/` linked from this index.
 
 ## Import pipeline overview
 

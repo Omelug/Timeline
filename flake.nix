@@ -17,7 +17,7 @@
             nodejs
             perf
             flamegraph
-            trunk
+            wasm-bindgen-cli_0_2_126
           ];
 
           shellHook = ''

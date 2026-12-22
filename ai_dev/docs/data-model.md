@@ -209,8 +209,9 @@ applies an op, pushing the inverse onto redo; `redo()` symmetrically reverses it
 
 Not all mutations are undoable: creating/updating/deleting events and connections via
 `create_event`, `create_connection_with`, `delete_*_id`, `update_event`,
-`update_connection`, and `delete_selected` (multi delete as one `Multi` op) push undo
-ops. Tag/source/connection-type/saved-view management writes directly to BonsaiDB.
+`update_connection`, `delete_tags` (single tag or multi-delete as one `Multi` op), and
+`delete_selected` (multi delete as one `Multi` op) push undo ops. Tag style edits and
+source/connection-type/saved-view management write directly to BonsaiDB.
 
 Deleting an event or connection does not remove references to it from other documents
 (such as connection member sets or ordering edges); dangling UUIDs are simply ignored

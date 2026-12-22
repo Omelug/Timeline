@@ -1,7 +1,8 @@
 .PHONY: build run test clippy fmt gui-test gui-test-failed github_page
 
 PUBLIC_URL ?= /
-WEB_DIST ?= dist
+WEB_DIST ?= target/web
+WEB_INDEX ?= $(WEB_DIST)/index.html
 DATA ?=
 
 build:
@@ -50,13 +51,66 @@ github_page:
 		echo "error: project directory does not exist: $(DATA)" >&2; \
 		exit 2; \
 	fi
-	@command -v trunk >/dev/null 2>&1 || { \
-		echo "error: trunk is not installed (try 'nix develop' or 'cargo install trunk')" >&2; \
+	@command -v wasm-bindgen >/dev/null 2>&1 || { \
+		echo "error: wasm-bindgen is not installed (try 'nix develop' or 'cargo install wasm-bindgen-cli --version 0.2.126')" >&2; \
 		exit 127; \
 	}
-	trunk build --release --dist "$(WEB_DIST)" --public-url "$(PUBLIC_URL)"
+	@mkdir -p "$(dir $(WEB_INDEX))" "$(WEB_DIST)"
+	cargo build --release --lib --target wasm32-unknown-unknown
+	wasm-bindgen --target web --out-dir "$(WEB_DIST)" --out-name timeline --no-typescript \
+		target/wasm32-unknown-unknown/release/timeline.wasm
+	@public_url='$(PUBLIC_URL)'; \
+	case "$$public_url" in */) ;; *) public_url="$$public_url/";; esac; \
+	printf '%s\n' \
+		'<!DOCTYPE html>' \
+		'<html lang="en">' \
+		'  <head>' \
+		'    <meta charset="utf-8" />' \
+		'    <meta name="viewport" content="width=device-width, initial-scale=1" />' \
+		'    <title>Timeline</title>' \
+		'    <style>' \
+		'      html,' \
+		'      body {' \
+		'        margin: 0;' \
+		'        width: 100%;' \
+		'        height: 100%;' \
+		'        overflow: hidden;' \
+		'        background: #1b1b1f;' \
+		'        color: #e6e6e6;' \
+		'        font-family: system-ui, sans-serif;' \
+		'      }' \
+		'      #the_canvas_id {' \
+		'        display: block;' \
+		'        width: 100vw;' \
+		'        height: 100vh;' \
+		'        outline: none;' \
+		'      }' \
+		'      #status {' \
+		'        position: fixed;' \
+		'        inset: 0;' \
+		'        display: flex;' \
+		'        align-items: center;' \
+		'        justify-content: center;' \
+		'        padding: 1rem;' \
+		'        text-align: center;' \
+		'        pointer-events: none;' \
+		'      }' \
+		'      #status[hidden] {' \
+		'        display: none;' \
+		'      }' \
+		'    </style>' \
+		'    <script type="module">' \
+		"      import init from '$${public_url}timeline.js';" \
+		'      init();' \
+		'    </script>' \
+		'  </head>' \
+		'  <body>' \
+		'    <div id="status">Loading timeline…</div>' \
+		'    <canvas id="the_canvas_id"></canvas>' \
+		'  </body>' \
+		'</html>' > "$(WEB_INDEX)"
 	cargo run --bin timeline-export -- "$(DATA)" "$(WEB_DIST)/data.json"
 	touch "$(WEB_DIST)/.nojekyll"
 	@echo "Built static site in $(WEB_DIST)/ (public URL: $(PUBLIC_URL))"
 	@echo "Serve locally with: python3 -m http.server --directory $(WEB_DIST)"
-	@echo "Deploy by publishing $(WEB_DIST)/ to GitHub Pages (see .claude/docs/web-export.md)."
+	@echo "Deploy by publishing $(WEB_DIST)/ to GitHub Pages (see ai_dev/docs/web-export.md)."
