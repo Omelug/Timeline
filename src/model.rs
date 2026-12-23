@@ -179,7 +179,31 @@ impl SourceDoc {
     }
 }
 
+/// Spacing of events along the time axis.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub enum TimeSpacing {
+    /// Fixed pixel gap between every event (current default).
+    #[default]
+    Constant,
+    /// Gap proportional to actual time difference between events.
+    Proportional,
+    /// Events spread evenly across the available viewport — no time-axis scrolling.
+    Spread,
+}
+
+fn default_source_gap() -> f32 {
+    20.0
+}
+
+fn default_compact_source_cols() -> bool {
+    true
+}
+
+fn default_time_format() -> String {
+    "%Y-%m-%d".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct FilterState {
     pub tag_query: String,
     pub name_query: String,
@@ -189,9 +213,52 @@ pub struct FilterState {
     #[serde(default)]
     pub source_ids: HashSet<Uuid>, // empty = all sources
     #[serde(default)]
-    pub partial_conn_match: bool, // show connection if ≥2 member events pass filter
+    pub partial_conn_match: bool,
     #[serde(default)]
-    pub graph_horizontal: bool, // rotate canvas 90°: lanes top→bottom, events left→right
+    pub graph_horizontal: bool,
+    #[serde(default)]
+    pub time_spacing: TimeSpacing,
+    /// Pixel gap between adjacent source lanes.
+    #[serde(default = "default_source_gap")]
+    pub source_gap: f32,
+    /// Show non-linear timestamp labels next to each event on the time axis.
+    #[serde(default)]
+    pub show_time_axis: bool,
+    /// false = left side (vertical) / top (horizontal); true = right / bottom.
+    #[serde(default)]
+    pub time_axis_right: bool,
+    /// chrono format string for time axis labels. Default: date only.
+    #[serde(default = "default_time_format")]
+    pub time_format: String,
+    /// Show a fixed bar below the timeline with source names.
+    #[serde(default)]
+    pub show_source_bar: bool,
+    /// Allow multiple sources to share one column (compact layout).
+    /// Forced false when show_source_bar is true.
+    #[serde(default = "default_compact_source_cols")]
+    pub compact_source_cols: bool,
+}
+
+impl Default for FilterState {
+    fn default() -> Self {
+        Self {
+            tag_query: String::new(),
+            name_query: String::new(),
+            desc_query: String::new(),
+            show_events: false,
+            show_connections: false,
+            source_ids: HashSet::new(),
+            partial_conn_match: false,
+            graph_horizontal: false,
+            time_spacing: TimeSpacing::Constant,
+            source_gap: 20.0,
+            show_time_axis: false,
+            time_axis_right: false,
+            time_format: default_time_format(),
+            show_source_bar: false,
+            compact_source_cols: true,
+        }
+    }
 }
 
 impl FilterState {

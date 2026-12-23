@@ -35,18 +35,22 @@ fn text_matches(text: &str, query: &str) -> bool {
 }
 
 /// Space-joined full names of all tags on an item, e.g. "A::B A::C".
-/// The tag query is matched as a regex against this string.
-fn build_tag_string(tag_ids: impl Iterator<Item = Uuid>, all_tags: &[TagDoc]) -> String {
-    let by_id: std::collections::HashMap<Uuid, &TagDoc> =
-        all_tags.iter().map(|t| (t.id, t)).collect();
+fn build_tag_string(
+    tag_ids: impl Iterator<Item = Uuid>,
+    by_id: &std::collections::HashMap<Uuid, &TagDoc>,
+) -> String {
     tag_ids
         .filter_map(|tid| by_id.get(&tid))
-        .map(|t| t.full_name_with(&by_id))
+        .map(|t| t.full_name_with(by_id))
         .collect::<Vec<_>>()
         .join(" ")
 }
 
-fn info_visible(info: &InfoPart, all_tags: &[TagDoc], f: &FilterState) -> bool {
+fn info_visible(
+    info: &InfoPart,
+    by_id: &std::collections::HashMap<Uuid, &TagDoc>,
+    f: &FilterState,
+) -> bool {
     if !text_matches(&info.name, &f.name_query) {
         return false;
     }
@@ -54,7 +58,7 @@ fn info_visible(info: &InfoPart, all_tags: &[TagDoc], f: &FilterState) -> bool {
         return false;
     }
     if !f.tag_query.is_empty() {
-        let s = build_tag_string(info.tags.iter().copied(), all_tags);
+        let s = build_tag_string(info.tags.iter().copied(), by_id);
         if !text_matches(&s, &f.tag_query) {
             return false;
         }
@@ -62,21 +66,34 @@ fn info_visible(info: &InfoPart, all_tags: &[TagDoc], f: &FilterState) -> bool {
     true
 }
 
-pub fn event_visible(e: &EventDoc, all_tags: &[TagDoc], f: &FilterState) -> bool {
+pub fn event_visible(
+    e: &EventDoc,
+    by_id: &std::collections::HashMap<Uuid, &TagDoc>,
+    f: &FilterState,
+) -> bool {
     if !f.show_events {
         return false;
     }
     if !f.source_ids.is_empty() && e.sources.is_disjoint(&f.source_ids) {
         return false;
     }
-    info_visible(&e.info, all_tags, f)
+    info_visible(&e.info, by_id, f)
 }
 
-pub fn connection_visible(c: &ConnectionDoc, all_tags: &[TagDoc], f: &FilterState) -> bool {
+pub fn connection_visible(
+    c: &ConnectionDoc,
+    by_id: &std::collections::HashMap<Uuid, &TagDoc>,
+    f: &FilterState,
+) -> bool {
     if !f.show_connections {
         return false;
     }
-    info_visible(&c.info, all_tags, f)
+    info_visible(&c.info, by_id, f)
+}
+
+/// Build a tag id→doc index from a slice — build once per cache rebuild, not per event.
+pub fn tag_by_id(tags: &[TagDoc]) -> std::collections::HashMap<Uuid, &TagDoc> {
+    tags.iter().map(|t| (t.id, t)).collect()
 }
 
 #[cfg(test)]
@@ -138,45 +155,51 @@ mod tests {
         )
     }
 
+    fn bmap(tags: &[TagDoc]) -> std::collections::HashMap<Uuid, &TagDoc> {
+        tags.iter().map(|t| (t.id, t)).collect()
+    }
+    fn empty_map() -> std::collections::HashMap<Uuid, &'static TagDoc> {
+        std::collections::HashMap::new()
+    }
+
     #[test]
     fn event_with_ab_and_ac_matches_various_queries() {
         let (_, b, c, tags) = abc();
         let e = ev_with_tags(HashSet::from([b, c]));
+        let m = bmap(&tags);
 
         let should_match = ["A", "A::", "A::B", "A::C", "A::[BC]", "A::(B|C)", "A::(.*)"];
         for q in &should_match {
-            assert!(event_visible(&e, &tags, &tf(q)), "expected match for {q:?}");
+            assert!(event_visible(&e, &m, &tf(q)), "expected match for {q:?}");
         }
 
         let should_miss = ["A::D", "^X$", "Z::B", "B::A"];
         for q in &should_miss {
-            assert!(
-                !event_visible(&e, &tags, &tf(q)),
-                "expected no match for {q:?}"
-            );
+            assert!(!event_visible(&e, &m, &tf(q)), "expected no match for {q:?}");
         }
     }
 
     #[test]
     fn bare_parent_name_matches_child_tag() {
         let (_, b, _, tags) = abc();
-        let e = ev_with_tags(HashSet::from([b])); // only A::B
-        assert!(event_visible(&e, &tags, &tf("A"))); // "A" appears in "A::B"
-        assert!(event_visible(&e, &tags, &tf("A::"))); // prefix
-        assert!(!event_visible(&e, &tags, &tf("A::C"))); // wrong child
+        let m = bmap(&tags);
+        let e = ev_with_tags(HashSet::from([b]));
+        assert!(event_visible(&e, &m, &tf("A")));
+        assert!(event_visible(&e, &m, &tf("A::")));
+        assert!(!event_visible(&e, &m, &tf("A::C")));
     }
 
     #[test]
     fn empty_tag_query_matches_all() {
         let (_, b, _, tags) = abc();
         let e = ev_with_tags(HashSet::from([b]));
-        assert!(event_visible(&e, &tags, &tf("")));
+        assert!(event_visible(&e, &bmap(&tags), &tf("")));
     }
 
     #[test]
     fn no_tags_does_not_match_nonempty_query() {
         let e = ev_with_tags(HashSet::new());
-        assert!(!event_visible(&e, &[], &tf("A")));
+        assert!(!event_visible(&e, &empty_map(), &tf("A")));
     }
 
     #[test]
@@ -189,10 +212,11 @@ mod tests {
             show_connections: true,
             ..Default::default()
         };
-        assert!(event_visible(&e, &[], &nf("hast")));
-        assert!(event_visible(&e, &[], &nf("(Battle|War)")));
-        assert!(event_visible(&e, &[], &nf("^Battle")));
-        assert!(!event_visible(&e, &[], &nf("^War")));
+        let m = empty_map();
+        assert!(event_visible(&e, &m, &nf("hast")));
+        assert!(event_visible(&e, &m, &nf("(Battle|War)")));
+        assert!(event_visible(&e, &m, &nf("^Battle")));
+        assert!(!event_visible(&e, &m, &nf("^War")));
     }
 
     #[test]
@@ -205,9 +229,10 @@ mod tests {
             show_connections: true,
             ..Default::default()
         };
-        assert!(event_visible(&e, &[], &nf("[")));
-        assert!(event_visible(&e, &[], &nf("A[B")));
-        assert!(!event_visible(&e, &[], &nf("[c")));
+        let m = empty_map();
+        assert!(event_visible(&e, &m, &nf("[")));
+        assert!(event_visible(&e, &m, &nf("A[B")));
+        assert!(!event_visible(&e, &m, &nf("[c")));
     }
 
     #[test]
@@ -220,16 +245,17 @@ mod tests {
             show_connections: true,
             ..Default::default()
         };
-        assert!(event_visible(&e, &[], &df("galaxy")));
-        assert!(event_visible(&e, &[], &df(r"S\d{2}")));
-        assert!(!event_visible(&e, &[], &df("Pixel")));
+        let m = empty_map();
+        assert!(event_visible(&e, &m, &df("galaxy")));
+        assert!(event_visible(&e, &m, &df(r"S\d{2}")));
+        assert!(!event_visible(&e, &m, &df("Pixel")));
     }
 
     #[test]
     fn build_tag_string_joins_with_space() {
         let (_, b, c, tags) = abc();
-        let s = build_tag_string([b, c].into_iter(), &tags);
-        // order is undefined (HashSet), but both paths must appear
+        let m = bmap(&tags);
+        let s = build_tag_string([b, c].into_iter(), &m);
         assert!(s.contains("A::B"));
         assert!(s.contains("A::C"));
         assert!(s.contains(' '));
@@ -238,7 +264,8 @@ mod tests {
     #[test]
     fn build_tag_string_ignores_unknown_tag_ids() {
         let (_, b, _, tags) = abc();
-        let s = build_tag_string([b, Uuid::new_v4()].into_iter(), &tags);
+        let m = bmap(&tags);
+        let s = build_tag_string([b, Uuid::new_v4()].into_iter(), &m);
         assert_eq!(s, "A::B");
     }
 
@@ -281,59 +308,39 @@ mod tests {
     #[test]
     fn connection_hidden_when_show_connections_false() {
         let c = conn("link", HashSet::new());
-        let f = FilterState {
-            show_connections: false,
-            show_events: true,
-            ..Default::default()
-        };
-        assert!(!connection_visible(&c, &[], &f));
+        let f = FilterState { show_connections: false, show_events: true, ..Default::default() };
+        assert!(!connection_visible(&c, &empty_map(), &f));
     }
 
     #[test]
     fn connection_name_filter_works() {
         let c = conn("Battle link", HashSet::new());
-        assert!(connection_visible(&c, &[], &cf("Battle")));
-        assert!(connection_visible(&c, &[], &cf("(?i)battle")));
-        assert!(!connection_visible(&c, &[], &cf("Treaty")));
+        let m = empty_map();
+        assert!(connection_visible(&c, &m, &cf("Battle")));
+        assert!(connection_visible(&c, &m, &cf("(?i)battle")));
+        assert!(!connection_visible(&c, &m, &cf("Treaty")));
     }
 
     #[test]
     fn connection_tag_filter_matches() {
         let (_, b, _, tags) = abc();
+        let m = bmap(&tags);
         let c = conn("x", HashSet::from([b]));
-        assert!(connection_visible(
-            &c,
-            &tags,
-            &FilterState {
-                tag_query: "A::B".to_string(),
-                show_connections: true,
-                show_events: true,
-                ..Default::default()
-            }
-        ));
-        assert!(!connection_visible(
-            &c,
-            &tags,
-            &FilterState {
-                tag_query: "A::C".to_string(),
-                show_connections: true,
-                show_events: true,
-                ..Default::default()
-            }
-        ));
+        assert!(connection_visible(&c, &m, &FilterState {
+            tag_query: "A::B".to_string(), show_connections: true, show_events: true,
+            ..Default::default()
+        }));
+        assert!(!connection_visible(&c, &m, &FilterState {
+            tag_query: "A::C".to_string(), show_connections: true, show_events: true,
+            ..Default::default()
+        }));
     }
 
     #[test]
     fn connection_empty_query_always_visible() {
         let c = conn("anything", HashSet::new());
-        assert!(connection_visible(
-            &c,
-            &[],
-            &FilterState {
-                show_connections: true,
-                show_events: true,
-                ..Default::default()
-            }
-        ));
+        assert!(connection_visible(&c, &empty_map(), &FilterState {
+            show_connections: true, show_events: true, ..Default::default()
+        }));
     }
 }

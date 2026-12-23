@@ -69,8 +69,11 @@ fn get_raw_with_proxy(url: &str, proxy: Option<&str>) -> Result<String, String> 
         }
     }
 
+    let t = std::time::Duration::from_secs(8);
     let mut builder = ureq::AgentBuilder::new()
-        .timeout(std::time::Duration::from_secs(8));
+        .timeout_connect(t)
+        .timeout_read(t)
+        .timeout(t);
     if let Some(p) = proxy {
         match ureq::Proxy::new(p) {
             Ok(px) => { builder = builder.proxy(px); }

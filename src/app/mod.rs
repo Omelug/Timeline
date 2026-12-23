@@ -7,7 +7,7 @@ use egui_extras::DatePickerButton;
 use uuid::Uuid;
 
 use crate::{
-    filter::{connection_visible, event_visible},
+    filter::{connection_visible, event_visible, tag_by_id},
     keybinds::KeybindsConfig,
     model::*,
     profiler::Profiler,
@@ -291,6 +291,8 @@ pub struct App {
     pub(super) tag_input_cursor: Option<usize>,
     pub(super) tag_query_draft: String,
     pub(super) tag_query_dirty_since: Option<web_time::Instant>,
+    pub(super) name_query_draft: String,
+    pub(super) name_query_dirty_since: Option<web_time::Instant>,
     pub(super) desc_query_draft: String,
     pub(super) desc_query_dirty_since: Option<web_time::Instant>,
     pub(super) view_save_dirty_since: Option<web_time::Instant>,
@@ -311,6 +313,7 @@ pub struct App {
 
     pub(super) active_view_id: Option<Uuid>,
     pub(super) prev_filter: FilterState,
+    pub(super) edit_view_filter: Option<FilterState>,
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) show_test_panel: bool,
@@ -380,6 +383,7 @@ pub struct App {
     pub(super) timeline_cache_event_sources: HashMap<Uuid, HashSet<Uuid>>,
     pub(super) timeline_cache_version: u64,
     pub(super) timeline_cache_filter: FilterState,
+    pub(super) timeline_last_origin_x: f32, // canvas content origin.x, cached for source bar
 
     // Navbar cache — same invalidation, avoids per-frame sort + regex on descriptions
     pub(super) navbar_cache_version: u64,
@@ -487,6 +491,8 @@ impl App {
             tag_input_cursor: None,
             tag_query_draft: String::new(),
             tag_query_dirty_since: None,
+            name_query_draft: String::new(),
+            name_query_dirty_since: None,
             desc_query_draft: String::new(),
             desc_query_dirty_since: None,
             view_save_dirty_since: None,
@@ -504,6 +510,7 @@ impl App {
             redo_stack: Vec::new(),
             active_view_id: None,
             prev_filter: FilterState::show_all(),
+            edit_view_filter: None,
             #[cfg(not(target_arch = "wasm32"))]
             show_test_panel: false,
             show_profiler: false,
@@ -558,6 +565,7 @@ impl App {
             timeline_cache_event_sources: HashMap::new(),
             timeline_cache_version: u64::MAX, // force first build
             timeline_cache_filter: FilterState::show_all(),
+            timeline_last_origin_x: 0.0,
             navbar_cache_version: u64::MAX,
             navbar_cache_filter: FilterState::show_all(),
             navbar_cache_events: Vec::new(),
@@ -715,6 +723,14 @@ impl App {
                 pending = true;
             }
         }
+        if let Some(since) = self.name_query_dirty_since {
+            if since.elapsed() >= FILTER_DEBOUNCE {
+                self.filter.name_query = self.name_query_draft.clone();
+                self.name_query_dirty_since = None;
+            } else {
+                pending = true;
+            }
+        }
         if let Some(since) = self.desc_query_dirty_since {
             if since.elapsed() >= FILTER_DEBOUNCE {
                 self.filter.desc_query = self.desc_query_draft.clone();
@@ -739,6 +755,22 @@ impl App {
         self.ordered_ids = ordered;
         self.conflict_ids = conflicts;
         self.data_version = self.data_version.wrapping_add(1);
+
+        // Keep active_view_id pointing at an existing view; if stale or absent, pick first.
+        let active_exists = self.active_view_id
+            .is_some_and(|id| self.saved_views.iter().any(|v| v.id == id));
+        if !active_exists {
+            if let Some(first) = self.saved_views.first().cloned() {
+                self.active_view_id = Some(first.id);
+                self.edit_view_filter = Some(first.filter.clone());
+                self.filter = first.filter.clone();
+                self.prev_filter = self.filter.clone();
+                self.all_sources_unchecked = false;
+            } else {
+                self.active_view_id = None;
+                self.edit_view_filter = None;
+            }
+        }
     }
 
     // ── Mutation actions (logic, no egui dependency) ──────────────────────────
@@ -990,15 +1022,16 @@ impl App {
 
     // Select all currently visible events and connections.
     pub(super) fn select_all_visible(&mut self) {
+        let by_id = tag_by_id(&self.tags);
         let mut all: Vec<Selected> = self
             .events
             .iter()
-            .filter(|e| event_visible(e, &self.tags, &self.filter))
+            .filter(|e| event_visible(e, &by_id, &self.filter))
             .map(|e| Selected::Event(e.info.id))
             .chain(
                 self.connections
                     .iter()
-                    .filter(|c| connection_visible(c, &self.tags, &self.filter))
+                    .filter(|c| connection_visible(c, &by_id, &self.filter))
                     .map(|c| Selected::Connection(c.info.id)),
             )
             .collect();
@@ -1545,6 +1578,11 @@ impl eframe::App for App {
 
         // Auto-save filter to active view — debounced 1s to avoid DB writes on every keystroke/click
         if self.filter != self.prev_filter {
+            // Keep edit_view_filter in sync so the live-apply block never overwrites
+            // changes made outside the view panel (search boxes, source toggles, …).
+            if let Some(ref mut draft) = self.edit_view_filter {
+                *draft = self.filter.clone();
+            }
             self.view_save_dirty_since
                 .get_or_insert_with(web_time::Instant::now);
             self.prev_filter = self.filter.clone();

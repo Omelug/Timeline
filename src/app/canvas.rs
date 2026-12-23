@@ -4,20 +4,89 @@ use std::collections::{HashMap, HashSet};
 
 impl App {
     pub(super) fn timeline_panel(&mut self, ctx: &egui::Context) {
+        // Source bar must be registered before CentralPanel takes remaining space.
+        if self.filter.show_source_bar && !self.filter.graph_horizontal {
+            self.draw_source_bar_panel(ctx);
+        }
         CentralPanel::default().show(ctx, |ui| {
             if self.all_sources_unchecked {
                 ui.centered_and_justified(|ui| {
                     ui.label("Select sources to show timeline");
                 });
             } else {
-                ScrollArea::both()
+                let out = ScrollArea::both()
                     .id_salt("timeline_canvas")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         self.paint_timeline(ui);
                     });
+                // Store scroll offset so the source bar can align (1-frame lag, imperceptible)
+                let _ = out; // scroll offset read via timeline_last_origin_x instead
             }
         });
+    }
+
+    fn draw_source_bar_panel(&mut self, ctx: &egui::Context) {
+        // Estimate bar height from longest visible source name.
+        let font_size = 10.0_f32;
+        let char_w = font_size * 0.62; // rough estimate
+        let max_name_len = self
+            .sources
+            .iter()
+            .filter(|s| {
+                self.filter.source_ids.is_empty() || self.filter.source_ids.contains(&s.id)
+            })
+            .map(|s| s.name.chars().count())
+            .max()
+            .unwrap_or(6);
+        let bar_h = (max_name_len as f32 * char_w + 24.0).clamp(32.0, 160.0);
+
+        egui::TopBottomPanel::bottom("source_bar")
+            .exact_height(bar_h)
+            .show(ctx, |ui| {
+                let slot_gap = self.filter.source_gap.max(5.0);
+                let node_r = 7.0_f32;
+                let pad = 10.0_f32;
+                const TIME_AXIS_W: f32 = 56.0;
+                let slot_lo_pad = pad
+                    + if self.filter.show_time_axis && !self.filter.time_axis_right {
+                        TIME_AXIS_W
+                    } else {
+                        0.0
+                    };
+
+                let painter = ui.painter();
+                let rect = ui.max_rect();
+                painter.rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
+
+                for (src_id, &col) in &self.timeline_cache_src_lane_map {
+                    // origin.x in the canvas already accounts for scroll
+                    let x = self.timeline_last_origin_x + slot_lo_pad + col as f32 * slot_gap + node_r;
+                    if x < rect.min.x - slot_gap || x > rect.max.x + slot_gap {
+                        continue;
+                    }
+                    let Some(src) = self.sources.iter().find(|s| s.id == *src_id) else { continue };
+                    let color = self
+                        .timeline_cache_src_colors
+                        .get(src_id)
+                        .copied()
+                        .unwrap_or(egui::Color32::GRAY);
+
+                    let galley = painter.ctx().fonts(|f| {
+                        f.layout_no_wrap(
+                            src.name.clone(),
+                            egui::FontId::proportional(font_size),
+                            color,
+                        )
+                    });
+                    let (tw, th) = (galley.size().x, galley.size().y);
+                    // angle=-PI/2 (CW): text runs top-to-bottom; pos anchors at (x, top+tw)
+                    let pos = egui::pos2(x - th / 2.0, rect.min.y + 4.0 + tw);
+                    let mut ts = egui::epaint::TextShape::new(pos, galley, color);
+                    ts.angle = -std::f32::consts::FRAC_PI_2;
+                    painter.add(ts);
+                }
+            });
     }
 
     pub(super) fn paint_timeline(&mut self, ui: &mut egui::Ui) {
@@ -38,11 +107,12 @@ impl App {
 
     pub(super) fn rebuild_timeline_cache(&mut self) {
         // ── 1. Sort visible events ────────────────────────────────────────────
+        let tag_by_id = crate::filter::tag_by_id(&self.tags);
         let mut sorted: Vec<(usize, &EventDoc)> = self
             .events
             .iter()
             .enumerate()
-            .filter(|(_, e)| e.time.is_some() && event_visible(e, &self.tags, &self.filter))
+            .filter(|(_, e)| e.time.is_some() && event_visible(e, &tag_by_id, &self.filter))
             .collect();
         sorted.sort_unstable_by(|(_, a), (_, b)| event_display_order(a, b));
         self.timeline_cache_ids = sorted.iter().map(|(_, e)| e.info.id).collect();
@@ -95,7 +165,6 @@ impl App {
 
         // ── 4. Visible connections + conn_rows ────────────────────────────────
         let visible_event_ids: HashSet<Uuid> = self.timeline_cache_ids.iter().copied().collect();
-        let tags = &self.tags;
         let filter = &self.filter;
         let visible_conns: Vec<(usize, &ConnectionDoc)> = self
             .connections
@@ -103,7 +172,7 @@ impl App {
             .enumerate()
             .filter(|(_, c)| c.events.len() >= 2)
             .filter(|(_, c)| {
-                if connection_visible(c, tags, filter) {
+                if connection_visible(c, &tag_by_id, filter) {
                     return true;
                 }
                 if filter.partial_conn_match && filter.show_connections {
@@ -144,7 +213,24 @@ impl App {
             .filter_map(|id| conn_rows_new.get(id).map(|r| (*id, r.clone())))
             .collect();
 
-        let asgn = graph_layout::assign_cols(&src_input, &orphan_rows, &conn_input);
+        let compact = self.filter.compact_source_cols && !self.filter.show_source_bar;
+        let asgn = if compact {
+            graph_layout::assign_cols(&src_input, &orphan_rows, &conn_input)
+        } else {
+            // 1:1: each visible source gets its own sequential column
+            let mut col = 0usize;
+            let mut src_cols = std::collections::HashMap::new();
+            for &id in &visible_src_ids {
+                src_cols.insert(id, col);
+                col += 1;
+            }
+            let orphan_col = if orphan_rows.is_empty() { None } else { let c = col; col += 1; Some(c) };
+            let mut conn_cols = std::collections::HashMap::new();
+            for (id, rows) in &conn_input {
+                if !rows.is_empty() { conn_cols.insert(*id, col); col += 1; }
+            }
+            graph_layout::ColAssignment { src_cols, conn_cols, orphan_col, total_cols: col.max(1) }
+        };
         self.timeline_cache_src_lane_map = asgn.src_cols;
         self.timeline_cache_conn_col_map = asgn.conn_cols;
         self.timeline_cache_orphan_col = asgn.orphan_col.unwrap_or(0);
@@ -236,6 +322,76 @@ impl App {
             .collect()
     }
 
+    /// Returns one y-offset per row (distance from content start, after header).
+    /// Sorted ascending. `content_area` is the usable viewport dimension (for Spread).
+    fn compute_row_offsets(&self, content_area: f32, step: f32) -> Vec<f32> {
+        let n = self.timeline_cache_event_indices.len();
+        if n == 0 {
+            return Vec::new();
+        }
+        match self.filter.time_spacing {
+            TimeSpacing::Constant => (0..n).map(|i| i as f32 * step).collect(),
+
+            TimeSpacing::Spread => {
+                let spread_step = if n > 1 { content_area / (n - 1) as f32 } else { 0.0 };
+                (0..n).map(|i| i as f32 * spread_step).collect()
+            }
+
+            TimeSpacing::Proportional => {
+                let times: Vec<Option<i64>> = self
+                    .timeline_cache_event_indices
+                    .iter()
+                    .map(|&i| {
+                        self.events.get(i).and_then(|e| e.time).map(|t| t.timestamp())
+                    })
+                    .collect();
+
+                // Events are sorted newest-first; collect rows that have a timestamp.
+                let timed: Vec<(usize, i64)> = times
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(row, ts)| ts.map(|t| (row, t)))
+                    .collect();
+
+                if timed.len() < 2 {
+                    return (0..n).map(|i| i as f32 * step).collect();
+                }
+
+                let t_newest = timed[0].1; // row 0 is always the newest timed event
+                let t_oldest = timed.last().unwrap().1;
+                let span = (t_newest - t_oldest).max(1);
+                let total = n as f32 * step; // normalise to same height as Constant
+
+                let mut pos = vec![0.0_f32; n];
+                for &(row, ts) in &timed {
+                    pos[row] = (t_newest - ts) as f32 / span as f32 * total;
+                }
+
+                // Timeless events (always after all timed ones): constant spacing below.
+                let last_timed_pos = pos[timed.last().unwrap().0];
+                let mut untimed_i = 0u32;
+                for row in 0..n {
+                    if times[row].is_none() {
+                        untimed_i += 1;
+                        pos[row] = last_timed_pos + untimed_i as f32 * step;
+                    }
+                }
+
+                // Enforce a minimum visual gap between consecutive rows so clustered
+                // events never overlap. ponytail: cascade push — O(n), upgrade to
+                // proper force-directed if overlap detection becomes a bottleneck.
+                let min_step = step * 0.3;
+                for i in 1..n {
+                    if pos[i] < pos[i - 1] + min_step {
+                        pos[i] = pos[i - 1] + min_step;
+                    }
+                }
+
+                pos
+            }
+        }
+    }
+
     fn draw_timeline(&mut self, ui: &mut egui::Ui, horiz: bool) {
         // ── Layout constants ──────────────────────────────────────────────────
         let num_slots = self.timeline_cache_total_cols;
@@ -243,7 +399,7 @@ impl App {
             || !self.timeline_cache_conn_indices.is_empty();
         let orphan_col = self.timeline_cache_orphan_col;
 
-        let slot_gap = 20.0_f32;
+        let slot_gap = self.filter.source_gap.max(5.0);
         let step = 34.0_f32;
         let node_r = 7.0_f32;
         let pad = 10.0_f32;
@@ -251,30 +407,55 @@ impl App {
         let label_gap = 8.0_f32;
         let n_events = self.timeline_cache_event_indices.len();
 
+        let show_time_axis = self.filter.show_time_axis;
+        let time_axis_right = self.filter.time_axis_right;
+        // Extra x-margin in vertical mode for a left-side timestamp column.
+        const TIME_AXIS_W: f32 = 56.0;
+        let slot_lo_pad = pad + if !horiz && show_time_axis && !time_axis_right { TIME_AXIS_W } else { 0.0 };
+
+        // Per-row offsets along the time axis (from the content start, after header).
+        let avail = if horiz { ui.available_size().x } else { ui.available_size().y };
+        let content_area = (avail - header - pad).max(step);
+        let row_offsets = self.compute_row_offsets(content_area, step);
+        let last_offset = row_offsets.last().copied().unwrap_or(0.0);
+
+        let is_spread = self.filter.time_spacing == TimeSpacing::Spread;
+
         let (canvas_w, canvas_h) = if horiz {
-            let w = pad + header + n_events as f32 * step + 200.0;
-            let h = pad + num_slots as f32 * slot_gap + 200.0;
-            (w.max(ui.available_width()), h.max(120.0))
+            let w = if is_spread {
+                avail.max(120.0)
+            } else {
+                (pad + header + last_offset + step + 200.0).max(avail)
+            };
+            let h = (pad + num_slots as f32 * slot_gap + 200.0).max(120.0);
+            (w, h)
         } else {
-            let w = pad + num_slots as f32 * slot_gap + 400.0;
-            let h = pad + header + n_events as f32 * step + 40.0;
-            (w.max(ui.available_width()), h.max(120.0))
+            let w = (slot_lo_pad + num_slots as f32 * slot_gap + 400.0).max(ui.available_width());
+            let h = if is_spread {
+                avail.max(120.0)
+            } else {
+                (pad + header + last_offset + step + 40.0).max(avail).max(120.0)
+            };
+            (w, h)
         };
 
         let (response, painter) =
             ui.allocate_painter(egui::vec2(canvas_w, canvas_h), egui::Sense::click());
         let origin = response.rect.min;
+        self.timeline_last_origin_x = origin.x;
         let clicked = response.clicked();
         let ctrl_held = clicked && ui.input(|i| i.modifiers.ctrl);
         let click = response.interact_pointer_pos().filter(|_| clicked);
         let clip = ui.clip_rect();
 
-        let slot_center = |slot: usize| -> f32 { origin.x + pad + slot as f32 * slot_gap + node_r };
-        let row_center = |row: usize| -> f32 { origin.y + header + row as f32 * step };
+        let slot_center = |slot: usize| -> f32 { origin.x + slot_lo_pad + slot as f32 * slot_gap + node_r };
+        let row_center = |row: usize| -> f32 {
+            origin.y + header + row_offsets.get(row).copied().unwrap_or(row as f32 * step)
+        };
         let pt = |slot: usize, row: usize| -> egui::Pos2 {
             if horiz {
                 egui::pos2(
-                    origin.x + header + row as f32 * step,
+                    origin.x + header + row_offsets.get(row).copied().unwrap_or(row as f32 * step),
                     origin.y + pad + slot as f32 * slot_gap + node_r,
                 )
             } else {
@@ -342,9 +523,10 @@ impl App {
                         clip.bottom() - origin.y - header,
                     )
                 };
-                let r0 = ((lo / step - 2.0) as usize).min(n_events - 1);
-                let r1 = ((hi / step + 2.0).max(0.0) as usize).min(n_events - 1);
-                (r0, r1)
+                // Binary search on row_offsets (sorted ascending) for viewport bounds.
+                let r0 = row_offsets.partition_point(|&y| y < lo.max(0.0)).saturating_sub(2);
+                let r1 = (row_offsets.partition_point(|&y| y <= hi) + 2).min(n_events - 1);
+                (r0.min(n_events - 1), r1)
             };
             let header_visible = if horiz {
                 origin.x + header >= clip.left() && origin.x <= clip.right()
@@ -478,7 +660,7 @@ impl App {
                         horiz,
                         origin,
                         header,
-                        pad,
+                        slot_lo_pad,
                         slot_gap,
                         node_r,
                         cs,
@@ -660,16 +842,22 @@ impl App {
                 let (label_pos, label_angle) = if horiz {
                     let label_y =
                         origin.y + pad + rightmost_col as f32 * slot_gap + 2.0 * node_r + label_gap;
+                    // After 90° CCW rotation the text extends LEFT from label_pos.x,
+                    // so shift right by half the (rotated) width to centre on the node.
                     (
-                        egui::pos2(node_pos.x - text_size.y / 2.0, label_y),
+                        egui::pos2(node_pos.x + text_size.y / 2.0, label_y),
                         std::f32::consts::FRAC_PI_2,
                     )
                 } else {
                     let label_x = slot_center(rightmost_col) + node_r + label_gap;
                     (egui::pos2(label_x, node_pos.y - 7.0), 0.0)
                 };
+                // 90° CCW: rotated bounding box extends to the LEFT and DOWN from label_pos.
                 let bg_rect = if horiz {
-                    egui::Rect::from_min_size(label_pos, egui::vec2(text_size.y, text_size.x))
+                    egui::Rect::from_min_size(
+                        egui::pos2(label_pos.x - text_size.y, label_pos.y),
+                        egui::vec2(text_size.y, text_size.x),
+                    )
                 } else {
                     egui::Rect::from_min_size(label_pos, text_size)
                 }
@@ -679,15 +867,61 @@ impl App {
                 ts.angle = label_angle;
                 painter.add(ts);
 
-                // Click on label
+                // Click on label (use same corrected bounds as bg_rect)
                 if let Some(pos) = click {
                     let label_rect = if horiz {
-                        egui::Rect::from_min_size(label_pos, egui::vec2(text_size.y, text_size.x))
+                        egui::Rect::from_min_size(
+                            egui::pos2(label_pos.x - text_size.y, label_pos.y),
+                            egui::vec2(text_size.y, text_size.x),
+                        )
                     } else {
                         egui::Rect::from_min_size(label_pos, text_size)
                     };
                     if label_rect.contains(pos) {
                         do_select = Some((ctrl_held, Selected::Event(ev_id)));
+                    }
+                }
+
+                // ── Time axis label ───────────────────────────────────────────
+                if show_time_axis {
+                    if let Some(ts) = ev.time {
+                        let time_str = ts.format(&self.filter.time_format).to_string();
+                        let tc = Color32::from_gray(130);
+                        if horiz {
+                            // Vertical mode is x=time; for horizontal, x=time too.
+                            let tx = origin.x + header
+                                + row_offsets.get(row).copied().unwrap_or(row as f32 * step);
+                            let ty = if time_axis_right {
+                                origin.y + canvas_h - 14.0
+                            } else {
+                                origin.y + 4.0
+                            };
+                            painter.text(
+                                egui::pos2(tx, ty),
+                                egui::Align2::CENTER_TOP,
+                                &time_str,
+                                FontId::proportional(9.0),
+                                tc,
+                            );
+                        } else {
+                            let ty = row_center(row);
+                            let (tx, align) = if time_axis_right {
+                                (
+                                    origin.x + slot_lo_pad + num_slots as f32 * slot_gap
+                                        + node_r + label_gap * 2.0,
+                                    egui::Align2::LEFT_CENTER,
+                                )
+                            } else {
+                                (origin.x + slot_lo_pad - label_gap, egui::Align2::RIGHT_CENTER)
+                            };
+                            painter.text(
+                                egui::pos2(tx, ty),
+                                align,
+                                &time_str,
+                                FontId::proportional(9.0),
+                                tc,
+                            );
+                        }
                     }
                 }
 

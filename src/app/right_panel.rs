@@ -203,24 +203,131 @@ impl App {
                     });
                     ui.separator();
                     let views = self.saved_views.clone();
+                    let mut do_save_view: Option<SavedViewDoc> = None;
+                    let mut do_delete_view: Option<Uuid> = None;
                     for view in &views {
+                        let is_active = self.active_view_id == Some(view.id);
+
                         ui.horizontal(|ui| {
-                            let is_active = self.active_view_id == Some(view.id);
                             if ui.selectable_label(is_active, &view.name).clicked() {
                                 if !is_active {
+                                    // flush previous draft
+                                    if let (Some(prev_id), Some(f)) = (self.active_view_id, self.edit_view_filter.take()) {
+                                        if let Some(prev_view) = views.iter().find(|v| v.id == prev_id) {
+                                            let mut v = prev_view.clone();
+                                            v.filter = f;
+                                            do_save_view = Some(v);
+                                        }
+                                    }
+                                    self.active_view_id = Some(view.id);
+                                    self.edit_view_filter = Some(view.filter.clone());
                                     self.filter = view.filter.clone();
                                     self.prev_filter = self.filter.clone();
-                                    self.active_view_id = Some(view.id);
+                                    // source_ids empty = all shown; never treat a view restore as "all hidden"
+                                    self.all_sources_unchecked = false;
                                 }
                             }
                             if ui.small_button("🗑").clicked() {
-                                self.store.delete_saved_view(view.id);
-                                if self.active_view_id == Some(view.id) {
-                                    self.active_view_id = None;
-                                }
-                                self.reload();
+                                do_delete_view = Some(view.id);
                             }
                         });
+
+                        if is_active {
+                            if let Some(draft) = &mut self.edit_view_filter {
+                                ui.indent(view.id, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.toggle_value(&mut draft.show_events, "Events");
+                                        ui.toggle_value(&mut draft.show_connections, "Conn.");
+                                        if ui.selectable_label(draft.partial_conn_match, "partial").clicked() {
+                                            draft.partial_conn_match = !draft.partial_conn_match;
+                                        }
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.label("Layout:");
+                                        if ui.selectable_label(!draft.graph_horizontal, "↕").on_hover_text("Vertical").clicked() { draft.graph_horizontal = false; }
+                                        if ui.selectable_label( draft.graph_horizontal, "↔").on_hover_text("Horizontal").clicked() { draft.graph_horizontal = true; }
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.label("Spacing:");
+                                        if ui.selectable_label(draft.time_spacing == TimeSpacing::Constant,     "≡").on_hover_text("Constant").clicked()     { draft.time_spacing = TimeSpacing::Constant; }
+                                        if ui.selectable_label(draft.time_spacing == TimeSpacing::Proportional, "∝").on_hover_text("Proportional to time").clicked() { draft.time_spacing = TimeSpacing::Proportional; }
+                                        if ui.selectable_label(draft.time_spacing == TimeSpacing::Spread,       "⟺").on_hover_text("Spread to fill viewport").clicked() { draft.time_spacing = TimeSpacing::Spread; }
+                                    });
+                                    ui.add(egui::Slider::new(&mut draft.source_gap, 5.0..=80.0)
+                                        .text("Source gap")
+                                        .step_by(1.0));
+                                    ui.horizontal(|ui| {
+                                        ui.toggle_value(&mut draft.show_time_axis, "⏱ Time axis")
+                                            .on_hover_text("Show timestamp next to each event");
+                                        if draft.show_time_axis {
+                                            if ui.selectable_label(!draft.time_axis_right, if draft.graph_horizontal { "⬆ Top" } else { "◀ Left" })
+                                                .clicked() { draft.time_axis_right = false; }
+                                            if ui.selectable_label( draft.time_axis_right, if draft.graph_horizontal { "⬇ Bottom" } else { "▶ Right" })
+                                                .clicked() { draft.time_axis_right = true; }
+                                        }
+                                    });
+                                    if draft.show_time_axis {
+                                        ui.horizontal(|ui| {
+                                            ui.label("Format:");
+                                            ui.add(egui::TextEdit::singleline(&mut draft.time_format)
+                                                .desired_width(100.0)
+                                                .hint_text("%Y-%m-%d"));
+                                        });
+                                    }
+                                    ui.horizontal(|ui| {
+                                        ui.toggle_value(&mut draft.show_source_bar, "📋 Source bar")
+                                            .on_hover_text("Show a fixed bar below the timeline with source names (vertical mode only)");
+                                        // Compact-columns toggle: disabled when bar is shown (bar needs 1:1 layout)
+                                        let compact_resp = ui.add_enabled(
+                                            !draft.show_source_bar,
+                                            egui::SelectableLabel::new(draft.compact_source_cols, "Pack"),
+                                        );
+                                        if draft.show_source_bar {
+                                            compact_resp.on_disabled_hover_text(
+                                                "Source bar requires one column per source",
+                                            );
+                                        } else if compact_resp.clicked() {
+                                            draft.compact_source_cols = !draft.compact_source_cols;
+                                        }
+                                    });
+                                });
+                            }
+                        }
+                    }
+                    // Live-apply draft visual settings to self.filter so the
+                    // canvas updates immediately while the panel is open.
+                    // Live-apply only the settings that the view panel edits through
+                    // edit_view_filter.  Search fields (tag_query, name_query, desc_query)
+                    // and source_ids are managed by the navbar and must NOT be overwritten
+                    // here — they are restored on view switch via self.filter = view.filter.
+                    if let Some(draft) = &self.edit_view_filter {
+                        self.filter.graph_horizontal    = draft.graph_horizontal;
+                        self.filter.time_spacing        = draft.time_spacing.clone();
+                        self.filter.source_gap          = draft.source_gap;
+                        self.filter.show_time_axis      = draft.show_time_axis;
+                        self.filter.time_axis_right     = draft.time_axis_right;
+                        self.filter.show_events         = draft.show_events;
+                        self.filter.show_connections    = draft.show_connections;
+                        self.filter.partial_conn_match  = draft.partial_conn_match;
+                        self.filter.time_format         = draft.time_format.clone();
+                        self.filter.show_source_bar     = draft.show_source_bar;
+                        self.filter.compact_source_cols = draft.compact_source_cols;
+                    }
+
+                    if let Some(v) = do_save_view {
+                        // Update in-place — no full reload needed for a view filter save.
+                        self.store.save_saved_view(&v);
+                        if let Some(sv) = self.saved_views.iter_mut().find(|sv| sv.id == v.id) {
+                            sv.filter = v.filter;
+                        }
+                    }
+                    if let Some(id) = do_delete_view {
+                        if self.active_view_id == Some(id) {
+                            self.active_view_id = None;
+                            self.edit_view_filter = None;
+                        }
+                        self.store.delete_saved_view(id);
+                        self.reload(); // reload to refresh list; auto-activate first remaining view
                     }
 
                 } else if !self.extra_selected.is_empty() {

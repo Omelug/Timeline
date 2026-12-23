@@ -12,10 +12,10 @@ impl App {
                 event_display_order(&self.events[a], &self.events[b])
             });
 
-            let tag_by_id: HashMap<Uuid, &TagDoc> = self.tags.iter().map(|t| (t.id, t)).collect();
+            let tag_by_id = crate::filter::tag_by_id(&self.tags);
             self.navbar_cache_events = indices.iter()
                 .map(|&i| &self.events[i])
-                .filter(|e| event_visible(e, &self.tags, &self.filter))
+                .filter(|e| event_visible(e, &tag_by_id, &self.filter))
                 .map(|e| {
                     let mut styled: Vec<&TagDoc> = e.info.tags.iter()
                         .filter_map(|tid| tag_by_id.get(tid).copied())
@@ -33,11 +33,10 @@ impl App {
                 self.navbar_cache_events.iter().map(|(id, ..)| *id).collect();
 
             self.navbar_cache_conns = {
-                let tags = &self.tags;
                 let filter = &self.filter;
                 self.connections.iter()
                     .filter(|c| {
-                        if connection_visible(c, tags, filter) { return true; }
+                        if connection_visible(c, &tag_by_id, filter) { return true; }
                         if filter.partial_conn_match && filter.show_connections {
                             return c.events.iter().filter(|eid| visible_ev_ids.contains(*eid)).count() >= 2;
                         }
@@ -78,8 +77,20 @@ impl App {
                 self.filter.tag_query = self.tag_query_draft.clone();
                 self.tag_query_dirty_since = None;
             }
-            ui.add(egui::TextEdit::singleline(&mut self.filter.name_query)
+            if self.filter.name_query != self.name_query_draft
+                && self.name_query_dirty_since.is_none()
+            {
+                self.name_query_draft = self.filter.name_query.clone();
+            }
+            let name_r = ui.add(egui::TextEdit::singleline(&mut self.name_query_draft)
                 .hint_text("name…").desired_width(f32::INFINITY));
+            if name_r.changed() {
+                self.name_query_dirty_since = Some(web_time::Instant::now());
+            }
+            if name_r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                self.filter.name_query = self.name_query_draft.clone();
+                self.name_query_dirty_since = None;
+            }
             // Sync draft when desc_query is changed externally (view switch, etc.)
             if self.filter.desc_query != self.desc_query_draft
                 && self.desc_query_dirty_since.is_none()
@@ -100,13 +111,6 @@ impl App {
                 ui.toggle_value(&mut self.filter.show_connections, "Conn.");
                 if ui.selectable_label(self.filter.partial_conn_match, "partial").clicked() {
                     self.filter.partial_conn_match = !self.filter.partial_conn_match;
-                }
-                ui.separator();
-                if ui.selectable_label(!self.filter.graph_horizontal, "↕").on_hover_text("Vertical layout").clicked() {
-                    self.filter.graph_horizontal = false;
-                }
-                if ui.selectable_label(self.filter.graph_horizontal, "↔").on_hover_text("Horizontal layout").clicked() {
-                    self.filter.graph_horizontal = true;
                 }
             });
             ui.separator();
@@ -376,6 +380,21 @@ impl App {
         } else {
             self.filter.source_ids.remove(&sid);
             self.all_sources_unchecked = self.filter.source_ids.is_empty();
+        }
+
+        // After toggling, keep the selected event visible or clear a stale selection.
+        if let Some(Selected::Event(ev_id)) = self.selected {
+            let still_visible = self.events.iter().find(|e| e.info.id == ev_id).is_some_and(|e| {
+                !self.all_sources_unchecked
+                    && (self.filter.source_ids.is_empty()
+                        || !e.sources.is_disjoint(&self.filter.source_ids))
+            });
+            if still_visible {
+                self.scroll_to_event = Some(ev_id);
+            } else {
+                self.selected = None;
+                self.extra_selected.clear();
+            }
         }
     }
 }

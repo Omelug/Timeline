@@ -100,6 +100,8 @@ impl App {
                                         ui.label(egui::RichText::new("in use").color(Color32::YELLOW));
                                     } else if *connected {
                                         ui.label(egui::RichText::new("ok").color(Color32::GREEN));
+                                    } else if *score < 0 {
+                                        ui.label(egui::RichText::new("failed").color(Color32::RED));
                                     } else {
                                         ui.label(egui::RichText::new("untested").weak());
                                     }

@@ -122,13 +122,16 @@ impl ProxyPool {
                 Some(t) => now - t >= min_rest,
             })
             .map(|(i, e)| {
-                let score = e
+                let source_score = e
                     .sources
                     .iter()
                     .map(|s| (stats.get(s).map_or(1.0_f32, |st| st.rate()) * 1000.0) as i32)
                     .max()
                     .unwrap_or(1000);
-                (i, score, e.last_used)
+                // e.score tracks per-proxy errors (0, -1, -2 … -10); add it so
+                // a proxy with repeated individual failures ranks below fresh peers
+                // from the same source.
+                (i, source_score + e.score, e.last_used)
             })
             .collect();
         let idx = candidates
@@ -138,7 +141,11 @@ impl ProxyPool {
             })
             .map(|(i, _, _)| i);
         match idx {
-            None => ProxyRequest::AllInUse,
+            None => {
+                // If every non-in_use entry is broken, no amount of waiting will help.
+                let all_broken = self.entries.iter().all(|e| e.in_use || e.broken);
+                if all_broken { ProxyRequest::NoProxy } else { ProxyRequest::AllInUse }
+            }
             Some(i) => {
                 self.entries[i].in_use = true;
                 self.entries[i].last_used = Some(now);
@@ -855,14 +862,26 @@ fn do_fetch_and_merge(source: ProxyListSource) {
 
     // Build dedup set first (O(n)) to avoid O(n²) linear scan in add_with_source.
     // The set borrows from p.entries, so we drop it before mutating entries.
-    let actually_new: Vec<String> = {
-        let existing: std::collections::HashSet<&str> =
-            p.entries.iter().map(|e| e.url.as_str()).collect();
-        fetched
-            .into_iter()
-            .filter(|u| !existing.contains(u.as_str()))
-            .collect()
-    };
+    let fetched_set: std::collections::HashSet<String> = fetched.iter().cloned().collect();
+    let actually_new: Vec<String> = fetched
+        .into_iter()
+        .filter(|u| !p.entries.iter().any(|e| &e.url == u))
+        .collect();
+
+    // A proxy re-appearing in the list may be alive again — give it a fresh start.
+    for e in p.entries.iter_mut().filter(|e| fetched_set.contains(&e.url) && e.broken) {
+        e.broken = false;
+        e.error_count = 0;
+        e.score = 0;
+        db_send(DbOp::UpdateProxy {
+            url: e.url.clone(),
+            last_used: e.last_used,
+            error_count: 0,
+            score: 0,
+            broken: false,
+            connected: e.connected,
+        });
+    }
 
     if !actually_new.is_empty() {
         let st = p.source_stats.entry(sid.clone()).or_default();
@@ -1080,6 +1099,16 @@ http://user:pass@1.2.3.4
         let mut p = enabled_pool(vec![busy, broken, resting]);
         p.min_rest_secs = 86_400;
         assert!(matches!(p.request(), ProxyRequest::AllInUse));
+    }
+
+    #[test]
+    fn request_returns_no_proxy_when_all_entries_are_broken() {
+        let mut a = entry("a", &["src"]);
+        a.broken = true;
+        let mut b = entry("b", &["src"]);
+        b.broken = true;
+        let mut p = enabled_pool(vec![a, b]);
+        assert!(matches!(p.request(), ProxyRequest::NoProxy));
     }
 
     #[test]
