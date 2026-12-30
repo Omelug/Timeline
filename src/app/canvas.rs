@@ -2,6 +2,20 @@ use super::graph_layout;
 use super::*;
 use std::collections::{HashMap, HashSet};
 
+fn sorted_plugin_indices(plugins: &[Box<dyn crate::plugin::ViewPlugin>], order: &[String]) -> Vec<usize> {
+    if order.is_empty() {
+        return (0..plugins.len()).collect();
+    }
+    let mut idxs: Vec<usize> = order.iter()
+        .filter_map(|name| plugins.iter().position(|p| p.name() == name.as_str()))
+        .collect();
+    // Append any plugins not listed in axis_order at the end.
+    for i in 0..plugins.len() {
+        if !idxs.contains(&i) { idxs.push(i); }
+    }
+    idxs
+}
+
 impl App {
     pub(super) fn timeline_panel(&mut self, ctx: &egui::Context) {
         // Source bar must be registered before CentralPanel takes remaining space.
@@ -48,12 +62,15 @@ impl App {
                 let node_r = 7.0_f32;
                 let pad = 10.0_f32;
                 const TIME_AXIS_W: f32 = 56.0;
+                let view_axis_total_bar: f32 = self.view_plugins.iter()
+                    .map(|vp| vp.axis_width(&self.filter)).sum();
                 let slot_lo_pad = pad
                     + if self.filter.show_time_axis && !self.filter.time_axis_right {
                         TIME_AXIS_W
                     } else {
                         0.0
-                    };
+                    }
+                    + view_axis_total_bar;
 
                 let painter = ui.painter();
                 let rect = ui.max_rect();
@@ -427,12 +444,9 @@ impl App {
         // Extra x-margin in vertical mode for a left-side timestamp column.
         const TIME_AXIS_W: f32 = 56.0;
         // Sum axis widths from all active view plugins.
-        #[cfg(not(target_arch = "wasm32"))]
         let view_axis_total: f32 = if !horiz {
             self.view_plugins.iter().map(|vp| vp.axis_width(&self.filter)).sum()
         } else { 0.0 };
-        #[cfg(target_arch = "wasm32")]
-        let view_axis_total: f32 = 0.0;
         let slot_lo_pad = pad
             + if !horiz && show_time_axis && !time_axis_right { TIME_AXIS_W } else { 0.0 }
             + view_axis_total;
@@ -510,6 +524,11 @@ impl App {
             let src_plugin_idx = &self.timeline_cache_src_plugin_idx;
             #[cfg(not(target_arch = "wasm32"))]
             let all_src_plugins = crate::plugins::all();
+            #[cfg(not(target_arch = "wasm32"))]
+            let global_src_plugins: Vec<&Box<dyn crate::plugin::SourcePlugin>> =
+                all_src_plugins.iter().filter(|p| p.decorate_global()).collect();
+            #[cfg(target_arch = "wasm32")]
+            let global_src_plugins: Vec<&Box<dyn crate::plugin::SourcePlugin>> = vec![];
 
             // Which sources / connection are highlighted by the current selection
             let sel_event_sources = match self.selected {
@@ -843,14 +862,28 @@ impl App {
                     }
                 }
 
+                #[cfg(not(target_arch = "wasm32"))]
+                let plugin_node_style: Option<crate::plugin::NodeStyle> = {
+                    // Source-specific style takes priority over global.
+                    let src_style = ev.sources.iter().find_map(|sid| {
+                        src_plugin_idx.get(sid).and_then(|&pi| all_src_plugins.get(pi))
+                            .and_then(|p| p.node_style(ev, &self.tags, now))
+                    });
+                    src_style.or_else(|| global_src_plugins.iter()
+                        .find_map(|p| p.node_style(ev, &self.tags, now)))
+                };
+                #[cfg(target_arch = "wasm32")]
+                let plugin_node_style: Option<crate::plugin::NodeStyle> = None;
+
                 let fill = if is_sel {
                     Color32::WHITE
                 } else if is_conflict {
                     Color32::from_rgb(180, 40, 40)
                 } else {
-                    primary_color
+                    plugin_node_style.as_ref().and_then(|s| s.fill).unwrap_or(primary_color)
                 };
-                painter.circle_filled(node_pos, node_r, fill);
+                let effective_node_r = node_r * plugin_node_style.as_ref().map_or(1.0, |s| s.radius_scale);
+                painter.circle_filled(node_pos, effective_node_r, fill);
                 if is_sel {
                     painter.circle_stroke(
                         node_pos,
@@ -875,35 +908,92 @@ impl App {
                                             egui::Stroke::new(2.0, color),
                                         );
                                     }
+                                    crate::plugin::EventDecoration::Ring { width, color } => {
+                                        painter.circle_stroke(node_pos, effective_node_r + width / 2.0, egui::Stroke::new(width, color));
+                                    }
+                                    crate::plugin::EventDecoration::Icon { glyph, color } => {
+                                        painter.text(
+                                            egui::pos2(node_pos.x, node_pos.y - effective_node_r - 4.0),
+                                            egui::Align2::CENTER_BOTTOM,
+                                            glyph,
+                                            egui::FontId::proportional(10.0),
+                                            color,
+                                        );
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
-                // ── View plugin row elements (star axis etc.) ─────────────────
+                // ── Global plugin decorations (tag-driven, any event) ────────────
                 #[cfg(not(target_arch = "wasm32"))]
+                for plugin in &global_src_plugins {
+                    for dec in plugin.event_decorations(ev, &self.tags, now) {
+                        match dec {
+                            crate::plugin::EventDecoration::Strikethrough { color } => {
+                                painter.line_segment(
+                                    [
+                                        egui::pos2(node_pos.x - node_r, node_pos.y),
+                                        egui::pos2(node_pos.x + node_r, node_pos.y),
+                                    ],
+                                    egui::Stroke::new(2.0, color),
+                                );
+                            }
+                            crate::plugin::EventDecoration::Ring { width, color } => {
+                                painter.circle_stroke(node_pos, effective_node_r + width / 2.0, egui::Stroke::new(width, color));
+                            }
+                            crate::plugin::EventDecoration::Icon { glyph, color } => {
+                                painter.text(
+                                    egui::pos2(node_pos.x, node_pos.y - effective_node_r - 4.0),
+                                    egui::Align2::CENTER_BOTTOM,
+                                    glyph,
+                                    egui::FontId::proportional(10.0),
+                                    color,
+                                );
+                            }
+                        }
+                    }
+                }
+
+                // ── View plugin row elements (star axis etc.) ─────────────────
                 {
-                    // axis_x = left edge of the view-plugin column zone (or 0 if no zone active)
-                    let view_axis_x = if view_axis_total > 0.0 {
+                    let view_axis_base = if view_axis_total > 0.0 {
                         origin.x + pad + if show_time_axis && !time_axis_right { TIME_AXIS_W } else { 0.0 }
                     } else {
                         0.0
                     };
-                    // Consume click only if no action has been captured yet; always draw.
                     let row_click = if do_view_action.is_none() { click } else { None };
-                    for vp in &self.view_plugins {
-                        let ctx = crate::plugin::ViewDrawCtx {
+                    let mut plugin_x = view_axis_base;
+                    // Iterate plugins in axis_order sequence (empty = registration order).
+                    let sorted_idxs = sorted_plugin_indices(&self.view_plugins, &self.filter.axis_order);
+                    for idx in sorted_idxs {
+                        let vp = &self.view_plugins[idx];
+                        let w = vp.axis_width(&self.filter);
+                        let vctx = crate::plugin::ViewDrawCtx {
                             ev,
                             tags: &self.tags,
                             node_pos,
                             node_r,
-                            axis_x: view_axis_x,
+                            axis_x: if w > 0.0 { plugin_x } else { 0.0 },
+                            axis_w: w,
                             click: row_click,
                         };
-                        if let Some(action) = vp.draw_row(&painter, ctx) {
-                            do_view_action = Some(action);
-                            break;
+                        if w > 0.0 {
+                            // Clip painter to this column so text can't overflow into adjacent columns.
+                            let col_clip = egui::Rect::from_min_max(
+                                egui::pos2(plugin_x, clip.min.y),
+                                egui::pos2(plugin_x + w, clip.max.y),
+                            );
+                            let clipped = painter.with_clip_rect(col_clip);
+                            if let Some(action) = vp.draw_row(&clipped, vctx) {
+                                if do_view_action.is_none() {
+                                    do_view_action = Some(action);
+                                }
+                            }
+                            plugin_x += w;
+                        } else {
+                            let _ = vp.draw_row(&painter, vctx);
                         }
                     }
                 }
