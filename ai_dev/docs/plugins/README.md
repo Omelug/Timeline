@@ -7,6 +7,19 @@ Built-in plugin details are split into individual pages:
 - [GSMArena](gsmarena-api.md) — phone catalog scraper, local cache, spec→tag rules
 - [Aukro Phones](aukro-phones.md) — aukro.cz phone auction listings, hourly sync, standalone scheduler
 
+View plugins (canvas UI injectors, no data import):
+
+- **Star plugin** (`plugins/star_plugin/mod.rs`) — per-row ★/✕ quick-action buttons that toggle `star`/`useless` tags
+
+## Two plugin kinds
+
+| Kind | Trait | Registered in | Purpose |
+|------|-------|---------------|---------|
+| Source | `SourcePlugin` | `plugins::all()` | Import data, optionally decorate event nodes |
+| View | `ViewPlugin` | `plugins::all_view_plugins()` | Inject per-row UI into the canvas; no data |
+
+The canvas does **not** know specific plugin names. It queries all registered plugins each frame.
+
 ## SourcePlugin API (`src/plugins/plugin.rs`)
 
 Every import plugin implements `SourcePlugin: Send + Sync`:
@@ -39,8 +52,27 @@ pub trait SourcePlugin: Send + Sync {
 
     // Restore a worker after app restart; false if not supported
     fn try_respawn(&self, _name: &str, _args: &str, _ctx: &PluginCtx) -> bool { false }
+
+    // Canvas decoration: called per visible event row to describe node overlays.
+    fn event_decorations(
+        &self,
+        _ev: &EventDoc,
+        _tags: &[TagDoc],
+        _now: DateTime<Utc>,
+    ) -> Vec<EventDecoration> { vec![] }
 }
 ```
+
+### EventDecoration
+
+```rust
+pub enum EventDecoration {
+    /// Horizontal strikethrough line drawn through the event's circle node.
+    Strikethrough { color: egui::Color32 },
+}
+```
+
+The canvas calls `event_decorations()` for every source attached to each visible event and applies all returned decorations. Example use: Aukro draws a red strikethrough for ended auctions (`ev.time < now`).
 
 - `PluginCtx<'a>` provides `workers: &WorkerRegistry`,
   `project_path: &Path`, and `import_queue: &ImportQueue`.
@@ -52,30 +84,82 @@ pub trait SourcePlugin: Send + Sync {
   [data-model.md](../data-model.md#plugin-import-data-srcpluginspluginrs) for fields and
   the import pipeline).
 
+## ViewPlugin API (`src/plugins/plugin.rs`)
+
+A `ViewPlugin` injects per-row UI elements into the canvas (no data import). Registered separately from source plugins.
+
+```rust
+pub trait ViewPlugin: Send + Sync {
+    fn name(&self) -> &str;
+    /// Width (px) of the axis column this plugin reserves in the left margin.
+    /// Return 0 when disabled (e.g. based on FilterState).
+    fn axis_width(&self, _filter: &FilterState) -> f32 { 0.0 }
+    /// Draw per-event-row UI. Called once per visible row each frame.
+    /// Return Some(ViewAction) to request a tag mutation; None otherwise.
+    fn draw_row(&self, painter: &egui::Painter, ctx: ViewDrawCtx) -> Option<ViewAction>;
+}
+
+pub struct ViewDrawCtx<'a> {
+    pub ev: &'a EventDoc,
+    pub tags: &'a [TagDoc],
+    pub node_pos: egui::Pos2,  // centre of the event's circle
+    pub node_r: f32,           // radius of the event's circle
+    pub axis_x: f32,           // left edge of this plugin's reserved column
+    pub click: Option<egui::Pos2>,  // primary-click position this frame, if any
+}
+
+pub enum ViewAction {
+    /// Find or create tag at `tag_path` and toggle it on `event_id`.
+    ToggleTag { event_id: Uuid, tag_path: String },
+    /// Remove tag at `tag_path` from `event_id` if present.
+    RemoveTag { event_id: Uuid, tag_path: String },
+}
+```
+
+The canvas calls each registered view plugin's `draw_row` after drawing the event node. At most one `ViewAction` is applied per frame (first plugin wins). The app resolves the tag path (creating missing nodes) and saves the event.
+
+**Example — Star plugin** (`plugins/star_plugin/mod.rs`):
+- `axis_width`: returns `24.0` when `filter.show_star_axis` is true, else `0.0`.
+- `draw_row`: draws a ★ (filled if `star` tag present, outline otherwise) and an ✕ button (only if `useless` tag is active). Clicking ★ returns `ToggleTag { tag_path: "star" }`; clicking ✕ returns `RemoveTag { tag_path: "useless" }`.
+- The ⭐ Star axis toggle is exposed in the Views panel (`src/app/right_panel.rs`) and stored in `FilterState.show_star_axis`.
+
 ## Registration
 
 Plugin sources live under `plugins/<name>/` and are included into the crate in
 `src/plugins/mod.rs` using `#[path = "../../plugins/<name>/mod.rs"]`. `plugins::all()`
-returns a fresh `Vec<Box<dyn SourcePlugin>>` with the active instances. Register a new
-plugin by adding its module include and `Box::new(...)` entry there; the Plugins panel
-automatically lists it.
+returns a fresh `Vec<Box<dyn SourcePlugin>>` with the active instances. `plugins::all_view_plugins()` returns `Vec<Box<dyn ViewPlugin>>`. Register a new
+plugin by adding its module include and `Box::new(...)` entry in the appropriate function; the Plugins panel automatically lists source plugins.
 
-## Adding a plugin — checklist
+## Adding a source plugin — checklist
 
 1. Create `plugins/my_plugin/mod.rs` and `README.md` (embedded via `include_str!`).
-2. Implement `SourcePlugin`:
+2. Add `"my_plugin"` to `BUILTINS` in `build.rs` to prevent the build script from treating it as an external plugin.
+3. Implement `SourcePlugin`:
    - File plugin: return `ImportKind::File`, extensions, implement `import`.
    - URL plugin: return `ImportKind::Url`, implement `render_url_ui` and
      `import_url`. Use `state.entry("my_plugin::_field".into())` for persistent
      inputs; return `save = true` when settings should be saved.
    - Long-running network work should spawn a worker through `ctx.workers.spawn`
      and push `ImportData` into `ctx.import_queue` instead of blocking the UI.
-3. If workers should survive app restart, implement `try_respawn` parsing the same
+   - Optionally implement `event_decorations()` to annotate event nodes in the canvas (e.g. strikethrough for ended auctions).
+4. If workers should survive app restart, implement `try_respawn` parsing the same
    JSON `spawn_args` you pass to `workers.spawn`.
-4. Register in `src/plugins/mod.rs`.
-5. Add tests (pure parsing/logic; mark network tests `#[ignore]`).
-6. Document user behavior in `plugins/my_plugin/README.md` and add a page under
+5. Register in `src/plugins/mod.rs`: add `#[path ...]` module and `Box::new(...)` in `all()`.
+6. Add tests (pure parsing/logic; mark network tests `#[ignore]`).
+7. Document user behavior in `plugins/my_plugin/README.md` and add a page under
    `ai_dev/docs/plugins/` linked from this index.
+
+## Adding a view plugin — checklist
+
+1. Create `plugins/my_view/mod.rs`.
+2. Add `"my_view"` to `BUILTINS` in `build.rs`.
+3. Implement `ViewPlugin` (no data import, only canvas drawing).
+   - Use `axis_width()` to reserve left-margin space (can be conditional on `FilterState`).
+   - Use `draw_row()` with `egui::Painter` calls; use `ctx.click` to detect interaction.
+   - Return `Some(ViewAction)` to mutate a tag; the app handles persistence.
+4. Register in `src/plugins/mod.rs`: add `#[path ...]` module and `Box::new(...)` in `all_view_plugins()`.
+5. If the plugin has a UI toggle, add a `bool` field to `FilterState` in `src/model.rs`
+   (with `#[serde(default)]`) and wire it in `layout_changed_vs()`, `Default`, and `right_panel.rs`.
 
 ## Import pipeline overview
 

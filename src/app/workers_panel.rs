@@ -60,7 +60,11 @@ impl App {
                                             self.workers.send_cmd(id, WorkerCmd::Resume);
                                         }
                                     }
-                                    _ => {}
+                                    _ => {
+                                        if ui.small_button("✖ Clear").clicked() {
+                                            self.workers.remove_one(id);
+                                        }
+                                    }
                                 }
                             });
                         });

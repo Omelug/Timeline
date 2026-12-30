@@ -66,5 +66,14 @@ Tag paths emitted per listing:
 | `condition::used` | condition contains "použit"/"bazar"/"second" |
 | `auction::ending_today` | end_time < now + 24h |
 | `auction::ending_this_week` | end_time < now + 7 days |
+| `aukro::finished` | auction end_time is in the past (set on re-import after scan marks it finished) |
 
 The `plugin::aukro_phones` tag is added automatically by the import pipeline (via `apply_import`'s `plugin_id` parameter), not by the worker itself.
+
+## Canvas decorations
+
+`AurkoPhonesPlugin` implements `event_decorations()`: when `ev.time < now` (auction already ended), returns `EventDecoration::Strikethrough { color: rgba(200,80,80,180) }`. The canvas draws a red strikethrough line through the event's circle node. No DB query needed — the event's timestamp is the auction end time.
+
+## Event description
+
+`listing_description()` in `worker.rs` builds the event's markdown description. After the main listing details it appends a **Doprava** section listing available shipping methods sorted cheapest-first (from `Listing.shipping: Vec<(String, i64)>` populated by `parse_shipping()` in `client.rs`, which tries multiple possible API field names: `deliveryMethods`, `postageOptions`, `deliveries`, `shipping`, `postage`).

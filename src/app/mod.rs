@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use egui::{CentralPanel, Color32, FontId, ScrollArea, SidePanel, TopBottomPanel};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
@@ -25,6 +25,7 @@ use crate::{
 mod canvas;
 mod connections;
 mod graph_layout;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod importer;
 mod navbar;
 mod picker;
@@ -46,6 +47,30 @@ mod workers_panel;
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 pub(super) struct AppSettings {
     pub restart_workers_on_startup: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
+pub(super) struct ExternalPluginRepo {
+    pub url: String,
+    pub dir: String,
+    pub branch: String,
+    pub last_synced: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+pub(super) enum BgJobState {
+    #[default]
+    Idle,
+    Running {
+        label: String,
+        result: std::sync::Arc<std::sync::Mutex<Option<(bool, String)>>>,
+    },
+    Done {
+        success: bool,
+        msg: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -353,6 +378,18 @@ pub struct App {
     pub(super) proxy_cache_stats: HashMap<String, crate::proxy::SourceStats>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) app_settings: AppSettings,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) external_repos: Vec<ExternalPluginRepo>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) ext_job: BgJobState,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) ext_add_open: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) ext_url_input: String,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) ext_dir_input: String,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) ext_branch_input: String,
     pub(super) right_panel_width: f32,
     pub(super) desc_search_open: bool,
     pub(super) desc_search: String,
@@ -385,6 +422,12 @@ pub struct App {
     pub(super) timeline_cache_version: u64,
     pub(super) timeline_cache_filter: FilterState,
     pub(super) timeline_last_origin_x: f32, // canvas content origin.x, cached for source bar
+    /// Map from source UUID → index in crate::plugins::all(), for plugin decoration lookups.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) timeline_cache_src_plugin_idx: HashMap<Uuid, usize>,
+    /// View plugins (star, etc.) — initialised once at startup.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) view_plugins: Vec<Box<dyn crate::plugin::ViewPlugin>>,
 
     // Navbar cache — same invalidation, avoids per-frame sort + regex on descriptions
     pub(super) navbar_cache_version: u64,
@@ -543,6 +586,18 @@ impl App {
             proxy_cache_stats: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             app_settings: AppSettings::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            external_repos: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            ext_job: BgJobState::Idle,
+            #[cfg(not(target_arch = "wasm32"))]
+            ext_add_open: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            ext_url_input: String::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            ext_dir_input: String::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            ext_branch_input: String::new(),
             right_panel_width: 320.0,
             desc_search_open: false,
             desc_search: String::new(),
@@ -572,6 +627,10 @@ impl App {
             timeline_cache_version: u64::MAX, // force first build
             timeline_cache_filter: FilterState::show_all(),
             timeline_last_origin_x: 0.0,
+            #[cfg(not(target_arch = "wasm32"))]
+            timeline_cache_src_plugin_idx: HashMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            view_plugins: crate::plugins::all_view_plugins(),
             navbar_cache_version: u64::MAX,
             navbar_cache_filter: FilterState::show_all(),
             navbar_cache_events: Vec::new(),
@@ -614,6 +673,7 @@ impl App {
         let mut app = Self::base(store, path, local_source_id, keybinds);
         app.plugin_settings = plugin_settings;
         app.app_settings = app_settings;
+        app.external_repos = Self::load_external_repos();
         app.proxy_list_draft = crate::proxy::get_list_sources();
         app.profiler = Profiler::new(profiler_path);
         app.reload();
@@ -679,6 +739,7 @@ impl App {
         std::fs::create_dir_all(&path).ok();
         match db::open_at(&path) {
             Ok(new_db) => {
+                save_last_project(&path);
                 self.store = Box::new(crate::store::BonsaiStore::new(new_db));
                 self.project_path = path;
                 let local_source_id = Self::ensure_local_source(self.store.as_ref());
@@ -858,6 +919,28 @@ impl App {
         self.reload();
     }
 
+    /// Find or create a tag by `::` path; returns its UUID.
+    /// Creates missing path segments with no color and order = 0.
+    pub(super) fn find_or_create_tag_path(&mut self, path: &str) -> Option<Uuid> {
+        let parts: Vec<&str> = path.split("::").map(str::trim).filter(|s| !s.is_empty()).collect();
+        if parts.is_empty() { return None; }
+        let mut prefix: Vec<Uuid> = vec![];
+        let mut final_id = Uuid::nil();
+        for part in &parts {
+            if let Some(t) = self.tags.iter().find(|t| t.name == *part && t.prefix == prefix) {
+                final_id = t.id;
+            } else {
+                let tag = TagDoc { id: Uuid::new_v4(), name: part.to_string(), prefix: prefix.clone(), order: 0, bg_color: None, text_color: None };
+                final_id = tag.id;
+                self.push_undo(UndoOp::CreateTag(final_id));
+                self.store.save_tag(&tag);
+                self.tags.push(tag);
+            }
+            prefix.push(final_id);
+        }
+        Some(final_id).filter(|id| *id != Uuid::nil())
+    }
+
     pub fn update_event(&mut self, id: Uuid, f: impl FnOnce(&mut EventDoc)) {
         if let Some(mut doc) = self.events.iter().find(|e| e.info.id == id).cloned() {
             self.push_undo(UndoOp::Event(doc.clone()));
@@ -865,6 +948,17 @@ impl App {
             self.store.save_event(&doc);
             self.reload();
         }
+    }
+
+    /// Tag-only update: saves and patches in-memory without a full DB reload.
+    /// Safe because tag changes don't affect ordering, connections, or sources.
+    pub(super) fn update_event_tags(&mut self, id: Uuid, f: impl FnOnce(&mut EventDoc)) {
+        let Some(idx) = self.events.iter().position(|e| e.info.id == id) else { return };
+        let undo = UndoOp::Event(self.events[idx].clone());
+        self.push_undo(undo);
+        f(&mut self.events[idx]);
+        self.store.save_event(&self.events[idx]);
+        self.data_version = self.data_version.wrapping_add(1);
     }
 
     pub fn update_connection(&mut self, id: Uuid, f: impl FnOnce(&mut ConnectionDoc)) {
@@ -1329,6 +1423,25 @@ impl App {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn load_external_repos() -> Vec<ExternalPluginRepo> {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("external_plugins.json");
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn save_external_repos(&self) {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("external_plugins.json");
+        if let Ok(json) = serde_json::to_string_pretty(&self.external_repos) {
+            std::fs::write(path, json).ok();
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn save_active_workers(&self) {
         let infos = self.workers.active_infos();
         if let Ok(json) = serde_json::to_string_pretty(&infos) {
@@ -1698,10 +1811,34 @@ impl App {
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 #[cfg(not(target_arch = "wasm32"))]
+fn last_project_file() -> Option<PathBuf> {
+    std::env::var("HOME")
+        .ok()
+        .map(|h| PathBuf::from(h).join(".config").join("timeline").join("last_project"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn save_last_project(path: &Path) {
+    if let Some(f) = last_project_file() {
+        if let Some(parent) = f.parent() {
+            std::fs::create_dir_all(parent).ok();
+        }
+        std::fs::write(&f, path.to_string_lossy().as_bytes()).ok();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn default_project_path() -> PathBuf {
     let data_path = PathBuf::from("/data/default");
     if std::fs::create_dir_all(&data_path).is_ok() {
         return data_path;
+    }
+    if let Some(last) = last_project_file()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .map(|s| PathBuf::from(s.trim()))
+        .filter(|p| p.exists())
+    {
+        return last;
     }
     std::env::var("HOME")
         .map(|h| PathBuf::from(h).join("timeline_data"))

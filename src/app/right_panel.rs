@@ -257,6 +257,10 @@ impl App {
                                         .text("Source gap")
                                         .step_by(1.0));
                                     ui.horizontal(|ui| {
+                                        ui.toggle_value(&mut draft.show_star_axis, "⭐ Star axis")
+                                            .on_hover_text("Show star/useless quick-action buttons next to each event (vertical mode only)");
+                                    });
+                                    ui.horizontal(|ui| {
                                         ui.toggle_value(&mut draft.show_time_axis, "⏱ Time axis")
                                             .on_hover_text("Show timestamp next to each event");
                                         if draft.show_time_axis {
@@ -306,6 +310,7 @@ impl App {
                         self.filter.source_gap          = draft.source_gap;
                         self.filter.show_time_axis      = draft.show_time_axis;
                         self.filter.time_axis_right     = draft.time_axis_right;
+                        self.filter.show_star_axis      = draft.show_star_axis;
                         self.filter.show_events         = draft.show_events;
                         self.filter.show_connections    = draft.show_connections;
                         self.filter.partial_conn_match  = draft.partial_conn_match;
@@ -342,7 +347,8 @@ impl App {
                     if n_conn > 0 { ui.label(format!("Connections: {n_conn}")); }
                     ui.add_space(8.0);
                     if ui.button("🗑 Delete all").clicked()
-                        || ctx.input(|i| self.keybinds.delete.matches(i))
+                        || (ctx.memory(|m| m.focused().is_none())
+                            && ctx.input(|i| self.keybinds.delete.matches(i)))
                     {
                         do_delete_multi = true;
                     }
@@ -373,9 +379,9 @@ impl App {
         // ── Apply deferred actions ─────────────────────────────────────────
         if do_create_event {
             let state = self.add_event.take().unwrap();
-            let time = state.use_time.then(|| {
-                state.date.and_hms_opt(state.hour, state.minute, 0).unwrap().and_utc()
-            });
+            let time = state.use_time
+                .then(|| state.date.and_hms_opt(state.hour, state.minute, 0).map(|ndt| ndt.and_utc()))
+                .flatten();
             self.create_event(state.name, state.description, time);
             self.add_event = Some(AddEvent::default());
         }
@@ -442,8 +448,9 @@ impl App {
             egui::CollapsingHeader::new("📝 Description").default_open(false).show(ui, |ui| {
                 ui.text_edit_multiline(&mut self.edit_desc);
             });
-            if ctx.input(|i| self.keybinds.save.matches(i))   { *do_save = Some(id); }
-            if ctx.input(|i| self.keybinds.delete.matches(i)) { *do_delete = Some(id); }
+            let no_input_focus = ctx.memory(|m| m.focused().is_none());
+            if no_input_focus && ctx.input(|i| self.keybinds.save.matches(i))   { *do_save = Some(id); }
+            if no_input_focus && ctx.input(|i| self.keybinds.delete.matches(i)) { *do_delete = Some(id); }
             editor_action_buttons(ui, id, do_save, do_delete);
             ui.separator();
 
@@ -490,8 +497,9 @@ impl App {
                 });
                 ui.horizontal(|ui| {
                     if ui.button("Set time").clicked() {
-                        let ndt = self.edit_date.and_hms_opt(self.edit_hour, self.edit_minute, 0).unwrap();
-                        self.update_event(id, |ev| { ev.time = Some(ndt.and_utc()); });
+                        if let Some(ndt) = self.edit_date.and_hms_opt(self.edit_hour, self.edit_minute, 0) {
+                            self.update_event(id, |ev| { ev.time = Some(ndt.and_utc()); });
+                        }
                     }
                     if e.time.is_some() && ui.button("Clear").clicked() {
                         self.update_event(id, |ev| { ev.time = None; });
@@ -607,8 +615,9 @@ impl App {
             egui::CollapsingHeader::new("📝 Description").default_open(false).show(ui, |ui| {
                 ui.text_edit_multiline(&mut self.edit_desc);
             });
-            if ctx.input(|i| self.keybinds.save.matches(i))   { *do_save = Some(id); }
-            if ctx.input(|i| self.keybinds.delete.matches(i)) { *do_delete = Some(id); }
+            let no_input_focus = ctx.memory(|m| m.focused().is_none());
+            if no_input_focus && ctx.input(|i| self.keybinds.save.matches(i))   { *do_save = Some(id); }
+            if no_input_focus && ctx.input(|i| self.keybinds.delete.matches(i)) { *do_delete = Some(id); }
             editor_action_buttons(ui, id, do_save, do_delete);
 
             ui.separator();

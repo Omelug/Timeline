@@ -109,6 +109,7 @@ pub fn run_scan_once(
                 condition: item.condition.clone(),
                 fetched_at: Utc::now(),
                 finished: false,
+                shipping: item.shipping.clone(),
             };
             db.upsert_listing(&listing).map_err(|e| format!("DB upsert: {e}"))?;
             new_listings.push(listing);
@@ -165,6 +166,7 @@ fn run_full_rescan_impl(
                 condition: item.condition.clone(),
                 fetched_at: Utc::now(),
                 finished: false,
+                shipping: item.shipping.clone(),
             };
             db.upsert_listing(&listing).map_err(|e| format!("DB upsert: {e}"))?;
             updated.push(listing);
@@ -176,10 +178,19 @@ fn run_full_rescan_impl(
 
     // Mark active DB listings not seen in this scan as finished
     let active = db.get_active_listings().map_err(|e| format!("DB list: {e}"))?;
+    let mut newly_finished: Vec<Listing> = Vec::new();
     for l in &active {
         if !seen_ids.contains(&l.id) {
             db.update_price_and_status(&l.id, l.price_czk, true).ok();
+            let mut finished = l.clone();
+            finished.finished = true;
+            newly_finished.push(finished);
         }
+    }
+    // Re-import finished listings so they get the aukro::finished tag
+    if !newly_finished.is_empty() {
+        let data = build_import_data(newly_finished);
+        queue.lock().unwrap().push((PLUGIN_ID.into(), data));
     }
 
     db.set_setting("last_full_scan_ts", &Utc::now().timestamp().to_string()).ok();
@@ -222,7 +233,9 @@ fn listing_tags(l: &Listing, now: chrono::DateTime<Utc>) -> Vec<String> {
     if let Some(ref cond) = l.condition {
         tags.push(format!("condition::{cond}"));
     }
-    if let Some(end) = l.end_time {
+    if l.finished {
+        tags.push("aukro::finished".into());
+    } else if let Some(end) = l.end_time {
         let hours_left = (end - now).num_hours();
         if hours_left < 24 { tags.push("auction::ending_today".into()); }
         else if hours_left < 168 { tags.push("auction::ending_this_week".into()); }
@@ -240,6 +253,13 @@ fn listing_description(l: &Listing) -> String {
     }
     if let Some(ref end) = l.end_time {
         md.push_str(&format!("**Konec aukce:** {}\n\n", end.format("%d. %m. %Y %H:%M UTC")));
+    }
+    if !l.shipping.is_empty() {
+        md.push_str("**Doprava** (od nejlevnější):\n");
+        for (name, price) in &l.shipping {
+            md.push_str(&format!("- {name}: {price} Kč\n"));
+        }
+        md.push('\n');
     }
     if let Some(ref url) = l.url {
         md.push_str(&format!("[Přejít na aukci]({url})\n\n"));

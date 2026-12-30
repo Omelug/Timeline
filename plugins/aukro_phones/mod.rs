@@ -44,6 +44,22 @@ impl SourcePlugin for AurkoPhonesPlugin {
         Err("Use 'Scan now' or start the daemon worker to fetch listings".into())
     }
 
+    fn event_decorations(
+        &self,
+        ev: &crate::model::EventDoc,
+        _tags: &[crate::model::TagDoc],
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Vec<crate::plugin::EventDecoration> {
+        // Strike through circles for ended auctions
+        if ev.time.is_some_and(|t| t < now) {
+            vec![crate::plugin::EventDecoration::Strikethrough {
+                color: egui::Color32::from_rgba_unmultiplied(200, 80, 80, 180),
+            }]
+        } else {
+            vec![]
+        }
+    }
+
     fn try_respawn(&self, name: &str, args: &str, ctx: &PluginCtx) -> bool {
         let v: serde_json::Value = serde_json::from_str(args).unwrap_or_default();
         let cat = v["category_url"].as_str()

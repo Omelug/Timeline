@@ -332,6 +332,10 @@ impl WorkerRegistry {
             .entries
             .retain(|e| e.info.status.is_active());
     }
+
+    pub fn remove_one(&self, id: Uuid) {
+        self.0.lock().unwrap().entries.retain(|e| e.info.id != id);
+    }
 }
 
 #[cfg(test)]

@@ -20,6 +20,8 @@ pub struct Listing {
     pub condition: Option<String>,
     pub fetched_at: DateTime<Utc>,
     pub finished: bool,
+    /// Not persisted in SQLite — populated only from fresh scrape.
+    pub shipping: Vec<(String, i64)>,
 }
 
 impl ListingDb {
@@ -188,5 +190,6 @@ fn row_to_listing(r: sqlx::any::AnyRow) -> Listing {
         condition: r.get(7),
         fetched_at: DateTime::from_timestamp(r.get::<i64, _>(8), 0).unwrap_or_else(Utc::now),
         finished: r.get::<i32, _>(9) != 0,
+        shipping: vec![],
     }
 }

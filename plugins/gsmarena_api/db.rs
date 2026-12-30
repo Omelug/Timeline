@@ -35,7 +35,7 @@ pub struct Phone {
 #[derive(Debug, Clone)]
 pub struct PhoneDetailRow {
     pub specs_json: String,
-    #[allow(dead_code)]
+    pub variants_json: Option<String>,
     pub fetched_at: DateTime<Utc>,
 }
 
@@ -63,6 +63,7 @@ impl PluginDb {
             )",
             "CREATE TABLE IF NOT EXISTS phone_details (
                 phone_id TEXT PRIMARY KEY, specs_json TEXT NOT NULL,
+                variants_json TEXT,
                 fetched_at BIGINT NOT NULL, updated_at BIGINT NOT NULL
             )",
             "CREATE TABLE IF NOT EXISTS settings (
@@ -71,6 +72,9 @@ impl PluginDb {
         ] {
             sqlx::query(sql).execute(pool).await?;
         }
+        // Migration for existing DBs: add variants_json column if missing (error = already exists, ignore)
+        let _ = sqlx::query("ALTER TABLE phone_details ADD COLUMN variants_json TEXT")
+            .execute(pool).await;
         Ok(())
     }
 
@@ -151,6 +155,23 @@ impl PluginDb {
                 fetched_at: ts(r.get::<i64, _>(3)),
                 updated_at: ts(r.get::<i64, _>(4)),
             }).collect())
+        })
+    }
+
+    /// Returns (brand_id, phone_count, detail_count) for all brands in one round-trip.
+    pub fn get_brand_counts(&self) -> Result<HashMap<String, (usize, usize)>, sqlx::Error> {
+        self.rt.block_on(async {
+            let phones = sqlx::query(
+                "SELECT brand_id, COUNT(*) FROM phones GROUP BY brand_id"
+            ).fetch_all(&self.pool).await?;
+            let details = sqlx::query(
+                "SELECT p.brand_id, COUNT(*) FROM phone_details pd
+                 JOIN phones p ON pd.phone_id = p.id GROUP BY p.brand_id"
+            ).fetch_all(&self.pool).await?;
+            let mut map: HashMap<String, (usize, usize)> = HashMap::new();
+            for r in phones  { *map.entry(r.get::<String, _>(0)).or_default() = (r.get::<i64, _>(1) as usize, 0); }
+            for r in details { map.entry(r.get::<String, _>(0)).or_default().1 = r.get::<i64, _>(1) as usize; }
+            Ok(map)
         })
     }
 
@@ -250,29 +271,34 @@ impl PluginDb {
         &self,
         phone_id: &str,
         specs: &HashMap<String, HashMap<String, String>>,
+        variants: &[(String, String, String)],
     ) -> Result<(), sqlx::Error> {
         let specs_json = serde_json::to_string(specs).unwrap_or_default();
+        let variants_json = serde_json::to_string(variants).ok();
         let now = Utc::now().timestamp();
         self.rt.block_on(async {
             sqlx::query(
-                "INSERT INTO phone_details (phone_id, specs_json, fetched_at, updated_at)
-                 VALUES (?, ?, ?, ?)
+                "INSERT INTO phone_details (phone_id, specs_json, variants_json, fetched_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?)
                  ON CONFLICT(phone_id) DO UPDATE SET
-                   specs_json = excluded.specs_json, updated_at = excluded.updated_at"
-            ).bind(phone_id).bind(&specs_json).bind(now).bind(now)
+                   specs_json = excluded.specs_json,
+                   variants_json = excluded.variants_json,
+                   updated_at = excluded.updated_at"
+            ).bind(phone_id).bind(&specs_json).bind(&variants_json).bind(now).bind(now)
              .execute(&self.pool).await.map(|_| ())
         })
     }
 
     pub fn get_phone_detail(&self, phone_id: &str) -> Option<PhoneDetailRow> {
         self.rt.block_on(async {
-            sqlx::query("SELECT specs_json, fetched_at FROM phone_details WHERE phone_id = ?")
+            sqlx::query("SELECT specs_json, variants_json, fetched_at FROM phone_details WHERE phone_id = ?")
                 .bind(phone_id)
                 .fetch_optional(&self.pool).await.ok()
                 .flatten()
                 .map(|r| PhoneDetailRow {
                     specs_json: r.get(0),
-                    fetched_at: ts(r.get::<i64, _>(1)),
+                    variants_json: r.get(1),
+                    fetched_at: ts(r.get::<i64, _>(2)),
                 })
         })
     }

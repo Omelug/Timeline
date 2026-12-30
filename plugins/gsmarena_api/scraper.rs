@@ -1,5 +1,6 @@
 use scraper::{Html, Selector};
 use std::collections::HashMap;
+use std::sync::OnceLock;
 use super::db::Brand;
 use chrono::Utc;
 
@@ -244,6 +245,8 @@ pub fn parse_announced_date(text: &str) -> (Option<i32>, Option<u32>) {
 pub struct PhoneDetail {
     /// category → (spec_name → value), e.g. "Battery" → {"Type" → "Li-Ion 5000 mAh"}
     pub specs: HashMap<String, HashMap<String, String>>,
+    /// sibling model variants from the swiper: (id, name, url)
+    pub variants: Vec<(String, String, String)>,
 }
 
 pub fn parse_phone_detail(html: &str) -> PhoneDetail {
@@ -277,7 +280,57 @@ pub fn parse_phone_detail(html: &str) -> PhoneDetail {
         specs.entry(current_category.clone()).or_default().insert(key, val);
     }
 
-    PhoneDetail { specs }
+    let variants = parse_spec_versions(html);
+    PhoneDetail { specs, variants }
+}
+
+/// Parse variant model names from the `var SPEC_VERSIONS` JS block.
+/// Returns (model_num, display_name, "") — no separate URLs; all variants share one page.
+pub fn parse_spec_versions(html: &str) -> Vec<(String, String, String)> {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(
+        r#"\["([a-z0-9]+)",\s*\{[^}]{0,300}"modelname":\s*"([^"]+)""#
+    ).unwrap());
+    let start = match html.find("SPEC_VERSIONS") { Some(i) => i, None => return vec![] };
+    let end = html[start..].find("</script>").map(|j| start + j).unwrap_or(html.len());
+    re.captures_iter(&html[start..end])
+        .map(|c| (c[1].to_string(), c[2].to_string(), String::new()))
+        .collect()
+}
+
+/// Extract device name from a detail page (h1.specs-phone-name-title or title element).
+pub fn parse_phone_name(html: &str) -> Option<String> {
+    let doc = Html::parse_document(html);
+    if let Ok(sel) = Selector::parse("h1.specs-phone-name-title") {
+        if let Some(el) = doc.select(&sel).next() {
+            let name = el.text().collect::<String>().trim().to_string();
+            if !name.is_empty() { return Some(name); }
+        }
+    }
+    if let Ok(sel) = Selector::parse("title") {
+        if let Some(el) = doc.select(&sel).next() {
+            let title = el.text().collect::<String>();
+            let name = title.split(" - ").next().unwrap_or("").trim().to_string();
+            if !name.is_empty() { return Some(name); }
+        }
+    }
+    None
+}
+
+/// Extract brand (id, name) from the breadcrumb link on a detail page.
+pub fn parse_phone_brand_link(html: &str) -> Option<(String, String)> {
+    let doc = Html::parse_document(html);
+    let sel = Selector::parse("a[href]").ok()?;
+    for a in doc.select(&sel) {
+        let href = a.value().attr("href").unwrap_or("");
+        if href.contains("-phones-") && !href.starts_with("http") {
+            let id = href.trim_end_matches(".php").to_string();
+            if id.is_empty() { continue; }
+            let name = a.text().collect::<String>().trim().to_string();
+            if !name.is_empty() { return Some((id, name)); }
+        }
+    }
+    None
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -311,6 +364,33 @@ pub mod test_html {
         </a></li>
         </ul>
         </div>
+        </body></html>
+    "#;
+
+    pub const DETAIL_VARIANTS_HTML: &str = r#"
+        <html><head><script>
+        var SPEC_VERSIONS = [[
+        ["t580", {
+        "modelname": "Samsung Galaxy Tab A 10.1 Wi-Fi",
+        "nettech": "No cellular connectivity",
+        }],
+        ["p850", {
+        "modelname": "Samsung Galaxy Tab A 10.1 S Pen Wi-Fi",
+        }],
+        ["t585", {
+        "modelname": "Samsung Galaxy Tab A 10.1 LTE",
+        }],
+        ]];
+        </script></head><body>
+        <div class="swiper-wrapper">
+          <h2 class="tab active" data-version="*">ALL VERSIONS</h2>
+          <h2 class="tab" data-version="t580">T580</h2>
+          <h2 class="tab" data-version="p850">P580</h2>
+          <h2 class="tab" data-version="t585">T585</h2>
+        </div>
+        <div id="specs-list"><table><tbody>
+        <tr><th rowspan="1" scope="row">Network</th><td class="ttl"><a>Technology</a></td><td class="nfo">Wi-Fi 802.11 a/b/g/n/ac</td></tr>
+        </tbody></table></div>
         </body></html>
     "#;
 

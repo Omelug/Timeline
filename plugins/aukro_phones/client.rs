@@ -14,6 +14,8 @@ pub struct OfferSummary {
     pub url: Option<String>,
     pub brand: Option<String>,
     pub condition: Option<String>,
+    /// Shipping options: (method name, price in CZK), sorted cheapest first at parse time.
+    pub shipping: Vec<(String, i64)>,
 }
 
 pub struct SearchPage {
@@ -106,7 +108,43 @@ fn item_from_json(v: &serde_json::Value) -> Option<OfferSummary> {
         .and_then(extract_brand_from_category_name)
         .or_else(|| extract_brand_from_title(&title));
 
-    Some(OfferSummary { id, title, end_time, price_czk, seller, url, brand, condition })
+    let shipping = parse_shipping(v);
+
+    Some(OfferSummary { id, title, end_time, price_czk, seller, url, brand, condition, shipping })
+}
+
+/// Parse delivery/shipping options from the SSR JSON item object.
+/// Tries multiple candidate keys; returns sorted cheapest-first.
+fn parse_shipping(v: &serde_json::Value) -> Vec<(String, i64)> {
+    // Aukro SSR JSON may have delivery info under these keys.
+    let candidates = [
+        v.get("deliveryMethods"),
+        v.get("postageOptions"),
+        v.get("deliveries"),
+        v.get("shipping"),
+        v.get("postage"),
+    ];
+    for arr_opt in candidates.into_iter().flatten() {
+        let Some(arr) = arr_opt.as_array() else { continue };
+        let mut options: Vec<(String, i64)> = arr.iter().filter_map(|item| {
+            let name = item.get("name")
+                .or_else(|| item.get("title"))
+                .or_else(|| item.get("methodName"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("Doprava")
+                .to_string();
+            let price = item.get("price")
+                .and_then(|p| p.get("amount").or(Some(p)))
+                .and_then(|p| p.as_f64())
+                .map(|f| f as i64)?;
+            Some((name, price))
+        }).collect();
+        if !options.is_empty() {
+            options.sort_unstable_by_key(|(_, p)| *p);
+            return options;
+        }
+    }
+    vec![]
 }
 
 fn parse_aukro_time(s: &str) -> Option<DateTime<Utc>> {

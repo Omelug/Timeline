@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use chrono::Utc;
 use crate::workers::WorkerHandle;
 use crate::plugin::{ImportData, EventImport};
@@ -259,9 +259,27 @@ fn ensure_brand_phones(
 
 // ── Phone detail fetching ─────────────────────────────────────────────────────
 
+/// Upsert variant phones from a stored variants_json (runs on cache hit so variants are
+/// always registered even without re-fetching the HTML).
+fn register_stored_variants(db: &PluginDb, row: &super::db::PhoneDetailRow, phone_id: &str, brand_id: &str) {
+    let Some(ref vj) = row.variants_json else { return };
+    let Ok(variants) = serde_json::from_str::<Vec<(String, String, String)>>(vj) else { return };
+    let now = Utc::now();
+    for (model_num, vname, _) in &variants {
+        let composite_id = format!("{phone_id}--{model_num}");
+        let _ = db.upsert_phone(&Phone {
+            id: composite_id, brand_id: brand_id.to_string(),
+            name: vname.clone(), url: None,
+            announced_year: None, announced_month: None,
+            fetched_at: now, updated_at: now,
+        });
+    }
+}
+
 fn ensure_phone_detail(
     db: &PluginDb,
     phone_id: &str,
+    brand_id: &str,
     phone_name: &str,
     url: &str,
     handle: &WorkerHandle,
@@ -269,7 +287,10 @@ fn ensure_phone_detail(
     proxy: &mut Option<String>,
 ) -> Result<bool, String> {
     let ttl = details_ttl(db);
-    if !is_stale(db.detail_fetched_at(phone_id), ttl) && db.get_phone_detail(phone_id).is_some() {
+    let cached = db.get_phone_detail(phone_id);
+    if !is_stale(cached.as_ref().map(|r| r.fetched_at), ttl) && cached.is_some() {
+        // Cache hit: re-register variants so they appear as separate phones/events
+        if let Some(ref row) = cached { register_stored_variants(db, row, phone_id, brand_id); }
         return Ok(false);
     }
 
@@ -278,28 +299,79 @@ fn ensure_phone_detail(
     if detail.specs.is_empty() {
         return Err("BLOCKED".into());
     }
-    db.upsert_phone_detail(phone_id, &detail.specs)
+    db.upsert_phone_detail(phone_id, &detail.specs, &detail.variants)
         .map_err(|e| format!("DB: {e}"))?;
-    handle.log(format!("  detail: {phone_name} — {} spec categories", detail.specs.len()));
+    // Register per-variant phones (composite ID: {phone_id}--{model_num}) so each
+    // becomes a separate event; they all inherit this page's specs.
+    let now = Utc::now();
+    for (model_num, vname, _) in &detail.variants {
+        let _ = db.upsert_phone(&Phone {
+            id: format!("{phone_id}--{model_num}"), brand_id: brand_id.to_string(),
+            name: vname.clone(), url: None,
+            announced_year: None, announced_month: None,
+            fetched_at: now, updated_at: now,
+        });
+    }
+    handle.log(format!("  detail: {phone_name} — {} spec categories, {} variants", detail.specs.len(), detail.variants.len()));
     Ok(true)
+}
+
+/// Fetch details for a slice of phones; returns count newly fetched. Err("cancelled") if stopped.
+fn fetch_phone_details(
+    db: &PluginDb,
+    phones: &[Phone],
+    handle: &WorkerHandle,
+    pause_on_rl: bool,
+    proxy: &mut Option<String>,
+    delay_ms: u64,
+) -> Result<usize, String> {
+    let total = phones.len();
+    let mut fetched = 0;
+    for (i, phone) in phones.iter().enumerate() {
+        if handle.poll() { return Err("cancelled".into()); }
+        let url = phone.url.as_deref().unwrap_or("");
+        if url.is_empty() { continue; }
+        loop {
+            match ensure_phone_detail(db, &phone.id, &phone.brand_id, &phone.name, url, handle, pause_on_rl, proxy) {
+                Ok(true) => { fetched += 1; if polite_delay(handle, delay_ms) { return Err("cancelled".into()); } break; }
+                Ok(false) => break,
+                Err(e) if e == "cancelled" => return Err("cancelled".into()),
+                Err(e) if e == "BLOCKED" => {
+                    handle.message("⛔ Empty page (block) — switching proxy…".to_string());
+                    if switch_proxy(handle, proxy) { return Err("cancelled".into()); }
+                }
+                Err(e) => { handle.log(format!("  [{}/{}] {}: {e}", i+1, total, phone.name)); break; }
+            }
+        }
+    }
+    Ok(fetched)
 }
 
 // ── Build ImportData from plugin DB ──────────────────────────────────────────
 
-fn build_import_data(db: &PluginDb, brand: &Brand, fetch_details: bool, smap: &spec_map::SpecMap) -> ImportData {
-    let phones = db.get_phones_for_brand(&brand.id).unwrap_or_default();
-    let brand_prefix = brand.name.to_lowercase();
-    let events: Vec<EventImport> = phones.iter().map(|p| {
-        let event_name = if p.name.to_lowercase().starts_with(&brand_prefix) {
+fn build_events_for_phones(
+    db: &PluginDb,
+    phones: &[Phone],
+    brand_prefix: &str,
+    brand_name: &str,
+    brand_slug: &str,
+    fetch_details: bool,
+    smap: &spec_map::SpecMap,
+    project_path: &std::path::Path,
+) -> Vec<EventImport> {
+    phones.iter().map(|p| {
+        let event_name = if p.name.to_lowercase().starts_with(brand_prefix) {
             p.name.clone()
         } else {
-            format!("{} {}", brand.name, p.name)
+            format!("{} {}", brand_name, p.name)
         };
-        let mut tags = vec![format!("gsmarena::{}", brand.slug)];
+        let mut tags = vec![format!("gsmarena::{brand_slug}")];
         let mut description = String::new();
 
+        // Variant phones (id contains "--") share their parent's detail page
+        let detail_id = if let Some((parent, _)) = p.id.split_once("--") { parent } else { &p.id };
         let detail_specs: Option<HashMap<String, HashMap<String, String>>> =
-            db.get_phone_detail(&p.id)
+            db.get_phone_detail(detail_id)
               .and_then(|d| serde_json::from_str(&d.specs_json).ok());
 
         let time = p.announced_year
@@ -321,12 +393,26 @@ fn build_import_data(db: &PluginDb, brand: &Brand, fetch_details: bool, smap: &s
             if fetch_details {
                 tags.extend(spec_map::apply_rules(&smap.rules, specs));
                 description = spec_map::specs_to_description(specs, p.url.as_deref().unwrap_or(""));
+                for mn in extract_model_numbers(specs) {
+                    if let Some((code, alias)) = super::codename_map::lookup(project_path, &mn) {
+                        if !code.is_empty() {
+                            tags.push(format!("mobile_models::codename::{}", spec_map::sanitize(&code)));
+                        }
+                        if !alias.is_empty() && alias != code {
+                            tags.push(format!("mobile_models::codename::{}", spec_map::sanitize(&alias)));
+                        }
+                    }
+                }
             }
         }
 
         EventImport { name: event_name, time, tags, description }
-    }).collect();
+    }).collect()
+}
 
+fn build_import_data(db: &PluginDb, brand: &Brand, fetch_details: bool, smap: &spec_map::SpecMap, project_path: &std::path::Path) -> ImportData {
+    let phones = db.get_phones_for_brand(&brand.id).unwrap_or_default();
+    let events = build_events_for_phones(db, &phones, &brand.name.to_lowercase(), &brand.name, &brand.slug, fetch_details, smap, project_path);
     ImportData {
         source_name: brand.name.clone(),
         source_id: format!("gsmarena::{}", brand.id),
@@ -336,6 +422,105 @@ fn build_import_data(db: &PluginDb, brand: &Brand, fetch_details: bool, smap: &s
 }
 
 // ── Workers ───────────────────────────────────────────────────────────────────
+
+fn capitalize_first(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+/// Import a single device (and its swiper variants) from a GSMArena device URL.
+/// URL fragments like `#p855` are stripped before fetching.
+pub fn run_url_import(
+    url: String,
+    project_path: PathBuf,
+    import_queue: ImportQueue,
+    handle: WorkerHandle,
+) {
+    let db = match PluginDb::open(&project_path) {
+        Ok(d) => d, Err(e) => { handle.error(format!("DB: {e}")); return; }
+    };
+
+    let pause_on_rl = db.get_setting("pause_on_ratelimit").as_deref() != Some("false");
+    let fetch_details = db.get_setting("fetch_details").as_deref() != Some("false");
+
+    // Strip fragment (#p855 etc.) and normalize
+    let clean_url = url.split('#').next().unwrap_or(&url).trim_end_matches('/').to_string();
+    let phone_id = clean_url.trim_end_matches(".php")
+        .rsplit('/').next().unwrap_or("").to_string();
+    if phone_id.is_empty() || !phone_id.contains('-') {
+        handle.error("Not a valid GSMArena device URL (expected .../device-name-id.php)");
+        return;
+    }
+
+    let mut guard = ProxyGuard(match acquire_proxy(&handle) {
+        Ok(p) => p, Err(()) => return,
+    });
+    let proxy = &mut guard.0;
+
+    handle.message("Fetching device page…".to_string());
+    let html = match fetch_with_retry(&clean_url, &handle, pause_on_rl, proxy) {
+        Ok(h) => h, Err(e) => { handle.error(e); return; }
+    };
+
+    let detail = scraper::parse_phone_detail(&html);
+    if detail.specs.is_empty() {
+        handle.error("No specs found — page may be blocked or URL is not a device page");
+        return;
+    }
+
+    let phone_name = scraper::parse_phone_name(&html)
+        .unwrap_or_else(|| phone_id.replace('_', " "));
+    let (brand_id, brand_name) = scraper::parse_phone_brand_link(&html)
+        .unwrap_or_else(|| {
+            let slug = phone_id.split('_').next().unwrap_or("unknown").to_string();
+            (format!("{slug}-phones-0"), capitalize_first(&slug))
+        });
+    let brand_slug = brand_id.split("-phones-").next().unwrap_or("unknown").to_string();
+
+    let now = Utc::now();
+
+    // Store the fetched phone + detail
+    let _ = db.upsert_phone(&Phone {
+        id: phone_id.clone(), brand_id: brand_id.clone(),
+        name: phone_name.clone(), url: Some(clean_url.clone()),
+        announced_year: None, announced_month: None,
+        fetched_at: now, updated_at: now,
+    });
+    if let Err(e) = db.upsert_phone_detail(&phone_id, &detail.specs, &detail.variants) {
+        handle.error(format!("DB: {e}")); return;
+    }
+
+    // Register variant phones (composite ID); they inherit this page's specs, no separate fetch
+    for (model_num, vname, _) in &detail.variants {
+        let _ = db.upsert_phone(&Phone {
+            id: format!("{phone_id}--{model_num}"), brand_id: brand_id.clone(),
+            name: vname.clone(), url: None,
+            announced_year: None, announced_month: None,
+            fetched_at: now, updated_at: now,
+        });
+    }
+
+    // Build ImportData for this phone + its variants only (not all brand phones)
+    let variant_composite_ids: std::collections::HashSet<_> = detail.variants.iter()
+        .map(|(mn, _, _)| format!("{phone_id}--{mn}"))
+        .collect();
+    let phones_to_import: Vec<_> = db.get_phones_for_brand(&brand_id).unwrap_or_default()
+        .into_iter()
+        .filter(|p| p.id == phone_id || variant_composite_ids.contains(&p.id))
+        .collect();
+
+    let smap = spec_map::SpecMap::load(&project_path, "gsmarena_api", include_str!("spec_map.toml"));
+    let events = build_events_for_phones(&db, &phones_to_import, &brand_name.to_lowercase(), &brand_name, &brand_slug, fetch_details, &smap, &project_path);
+    let ev_count = events.len();
+    import_queue.lock().unwrap().push(("gsmarena_api".into(), ImportData {
+        source_name: brand_name.clone(),
+        source_id: format!("gsmarena::{brand_id}"),
+        events,
+        connections: vec![],
+    }));
+    handle.message(format!("{phone_name}: imported {ev_count} event(s) to timeline"));
+    handle.done();
+}
 
 pub fn run_brand_import(
     query: String,
@@ -389,38 +574,27 @@ pub fn run_brand_import(
         if fetch_details {
             let phones = db.get_phones_for_brand(&brand.id).unwrap_or_default();
             let total = phones.len();
-            handle.message(format!("Fetching details for {} {} phones…", total, brand.name));
-            let mut detail_fetched = 0;
-            for (i, phone) in phones.iter().enumerate() {
-                if handle.poll() { return; }
-                let url = phone.url.as_deref().unwrap_or("");
-                if url.is_empty() { continue; }
-                loop {
-                    match ensure_phone_detail(&db, &phone.id, &phone.name, url, &handle, pause_on_rl, proxy) {
-                        Ok(true) => {
-                            detail_fetched += 1;
-                            if polite_delay(&handle, delay_ms) { return; }
-                            break;
-                        }
-                        Ok(false) => break,
-                        Err(e) if e == "cancelled" => return,
-                        Err(e) if e == "BLOCKED" => {
-                            handle.message("⛔ Empty page (block) — switching proxy…".to_string());
-                            if switch_proxy(&handle, proxy) { return; }
-                        }
-                        Err(e) => {
-                            handle.log(format!("  [{}/{}] detail error for {}: {e}", i+1, total, phone.name));
-                            break;
-                        }
-                    }
+            handle.message(format!("Fetching details for {total} {} phones…", brand.name));
+            match fetch_phone_details(&db, &phones, &handle, pause_on_rl, proxy, delay_ms) {
+                Ok(n) => handle.message(format!("{}: {n} new details, {} from cache", brand.name, total - n)),
+                Err(_) => return,
+            }
+            // Second pass: pick up variant phones discovered via swiper during detail scraping
+            let all_phones = db.get_phones_for_brand(&brand.id).unwrap_or_default();
+            if all_phones.len() > total {
+                let variants: Vec<_> = all_phones.into_iter()
+                    .filter(|p| !p.id.contains("--") && db.get_phone_detail(&p.id).is_none())
+                    .collect();
+                if !variants.is_empty() {
+                    handle.message(format!("{}: fetching {} variant phone details…", brand.name, variants.len()));
+                    if fetch_phone_details(&db, &variants, &handle, pause_on_rl, proxy, delay_ms).is_err() { return; }
                 }
             }
-            handle.message(format!("{}: {detail_fetched} details fetched ({} from cache)", brand.name, total - detail_fetched));
         }
 
         if handle.poll() { return; }
 
-        let data = build_import_data(&db, brand, fetch_details, &smap);
+        let data = build_import_data(&db, brand, fetch_details, &smap, &project_path);
         let ev_count = data.events.len();
         import_queue.lock().unwrap().push(("gsmarena_api".into(), data));
         handle.message(format!("{}: imported {} events to timeline", brand.name, ev_count));
@@ -455,7 +629,13 @@ pub fn run_import_from_cache(
             .trim_end_matches("-phones-").to_string(),
         fetched_at: Utc::now(), updated_at: Utc::now(),
     };
-    let data = build_import_data(&db, &brand, fetch_details, &smap);
+    // Register variant phones from stored detail JSON before building import data
+    for phone in db.get_phones_for_brand(&brand_id).unwrap_or_default() {
+        if let Some(ref row) = db.get_phone_detail(&phone.id) {
+            register_stored_variants(&db, row, &phone.id, &brand_id);
+        }
+    }
+    let data = build_import_data(&db, &brand, fetch_details, &smap, &project_path);
     let ev_count = data.events.len();
     import_queue.lock().unwrap().push(("gsmarena_api".into(), data));
     handle.message(format!("{brand_name}: imported {ev_count} events from cache"));
@@ -498,25 +678,21 @@ pub fn run_download_brand(
         let phones = db.get_phones_for_brand(&brand_id).unwrap_or_default();
         let total = phones.len();
         handle.message(format!("Fetching details for {total} {brand_name} phones…"));
-        let mut fetched = 0;
-        for (i, phone) in phones.iter().enumerate() {
-            if handle.poll() { return; }
-            let url = phone.url.as_deref().unwrap_or("");
-            if url.is_empty() { continue; }
-            loop {
-                match ensure_phone_detail(&db, &phone.id, &phone.name, url, &handle, pause_on_rl, proxy) {
-                    Ok(true) => { fetched += 1; if polite_delay(&handle, delay_ms) { return; } break; }
-                    Ok(false) => break,
-                    Err(e) if e == "cancelled" => return,
-                    Err(e) if e == "BLOCKED" => {
-                        handle.message("⛔ Empty page (block) — switching proxy…".to_string());
-                        if switch_proxy(&handle, proxy) { return; }
-                    }
-                    Err(e) => { handle.log(format!("  [{}/{}] {}: {e}", i+1, total, phone.name)); break; }
-                }
+        match fetch_phone_details(&db, &phones, &handle, pause_on_rl, proxy, delay_ms) {
+            Ok(n) => handle.message(format!("{brand_name}: {n} new details, {} from cache", total - n)),
+            Err(_) => return,
+        }
+        // Second pass: pick up variant phones discovered via swiper during detail scraping
+        let all_phones = db.get_phones_for_brand(&brand_id).unwrap_or_default();
+        if all_phones.len() > total {
+            let variants: Vec<_> = all_phones.into_iter()
+                .filter(|p| db.get_phone_detail(&p.id).is_none())
+                .collect();
+            if !variants.is_empty() {
+                handle.message(format!("{brand_name}: fetching {} variant phone details…", variants.len()));
+                if fetch_phone_details(&db, &variants, &handle, pause_on_rl, proxy, delay_ms).is_err() { return; }
             }
         }
-        handle.message(format!("{brand_name}: {fetched} details fetched ({} from cache)", total - fetched));
     }
 
     handle.done();
@@ -559,4 +735,81 @@ pub fn run_download_all(project_path: PathBuf, handle: WorkerHandle) {
     } else {
         handle.error(format!("Done with {errors} error(s) ({done} ok)"));
     }
+}
+
+pub fn run_update_codenames(
+    project_path: PathBuf,
+    import_queue: ImportQueue,
+    handle: WorkerHandle,
+) {
+    let csv_dir = project_path.join("plugins/gsmarena_api/mobile_models_csv");
+    if csv_dir.join(".git").exists() {
+        handle.message("Updating MobileModels-csv…".to_string());
+        let out = std::process::Command::new("git")
+            .args(["-C", csv_dir.to_str().unwrap_or(""), "pull", "--ff-only"])
+            .output();
+        match out {
+            Err(e) => { handle.error(format!("git pull: {e}")); return; }
+            Ok(o) if !o.status.success() => {
+                handle.error(String::from_utf8_lossy(&o.stderr).trim().to_string());
+                return;
+            }
+            Ok(o) => {
+                let msg = String::from_utf8_lossy(&o.stdout);
+                handle.log(msg.trim().to_string());
+            }
+        }
+    } else {
+        handle.message("Cloning MobileModels-csv into project…".to_string());
+        let out = std::process::Command::new("git")
+            .args(["clone", "--depth=1", "https://github.com/KHwang9883/MobileModels-csv",
+                   csv_dir.to_str().unwrap_or("")])
+            .output();
+        match out {
+            Err(e) => { handle.error(format!("git clone: {e}")); return; }
+            Ok(o) if !o.status.success() => {
+                handle.error(String::from_utf8_lossy(&o.stderr).trim().to_string());
+                return;
+            }
+            Ok(_) => {}
+        }
+    }
+    super::codename_map::invalidate();
+
+    // Re-import all cached brands so existing timeline events get updated codename tags
+    let db = match PluginDb::open(&project_path) {
+        Ok(d) => d, Err(e) => { handle.error(format!("DB: {e}")); return; }
+    };
+    let brands = db.get_brands().unwrap_or_default();
+    if brands.is_empty() {
+        handle.message("Codename list updated (no cached brands to re-import).".to_string());
+        handle.done();
+        return;
+    }
+    let fetch_details = db.get_setting("fetch_details").as_deref() != Some("false");
+    let smap = spec_map::SpecMap::load(&project_path, "gsmarena_api", include_str!("spec_map.toml"));
+    handle.message(format!("Re-importing {} brand(s) from cache…", brands.len()));
+    for brand in &brands {
+        if handle.poll() { return; }
+        if db.phone_count_for_brand(&brand.id) == 0 { continue; }
+        for phone in db.get_phones_for_brand(&brand.id).unwrap_or_default() {
+            if let Some(ref row) = db.get_phone_detail(&phone.id) {
+                register_stored_variants(&db, row, &phone.id, &brand.id);
+            }
+        }
+        let data = build_import_data(&db, brand, fetch_details, &smap, &project_path);
+        import_queue.lock().unwrap().push(("gsmarena_api".into(), data));
+    }
+    handle.message(format!("Done — re-imported {} brand(s) with updated codenames.", brands.len()));
+    handle.done();
+}
+
+fn extract_model_numbers(specs: &HashMap<String, HashMap<String, String>>) -> Vec<String> {
+    let text = specs.get("Misc").and_then(|m| m.get("Models"))
+        .or_else(|| specs.get("Launch").and_then(|m| m.get("Models")))
+        .map(|s| s.as_str())
+        .unwrap_or("");
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r"\b[A-Z]{1,4}[-_]?[A-Z0-9]{3,10}\b").unwrap());
+    re.find_iter(text).map(|m| m.as_str().to_string()).collect()
 }

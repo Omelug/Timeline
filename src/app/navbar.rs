@@ -116,8 +116,15 @@ impl App {
             ui.separator();
 
             // ── Sources ───────────────────────────────────────────────────────
-            ui.strong("Sources");
             let all_shown = self.filter.source_ids.is_empty() && !self.all_sources_unchecked;
+            ui.horizontal(|ui| {
+                ui.strong("Sources");
+                let mut all = all_shown;
+                if ui.checkbox(&mut all, "").changed() {
+                    self.filter.source_ids.clear();
+                    self.all_sources_unchecked = !all;
+                }
+            });
             let mut toggle: Option<(Uuid, bool)> = None;
             ScrollArea::vertical().max_height(150.0).id_salt("sources_scroll").auto_shrink([false, false]).show(ui, |ui| {
                 for (sid, sname) in &sources {
@@ -297,6 +304,10 @@ impl App {
                 let down = ctx.input(|i| i.key_pressed(egui::Key::ArrowDown));
                 let up   = ctx.input(|i| i.key_pressed(egui::Key::ArrowUp));
                 let space = ctx.input(|i| i.key_pressed(egui::Key::Space));
+                if ctx.input(|i| i.key_pressed(egui::Key::Z)) {
+                    self.filter.source_ids.clear();
+                    self.all_sources_unchecked = false;
+                }
                 if self.selected.is_none() && self.selected_source.is_some() {
                     // Source list owns Space (toggle visibility) and ↑/↓ while a
                     // source is selected, so arrows never fall through to Events.

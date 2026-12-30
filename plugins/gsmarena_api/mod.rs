@@ -5,6 +5,7 @@ pub mod db;
 pub mod scraper;
 pub use crate::plugins::spec_map;
 pub mod worker;
+pub mod codename_map;
 #[cfg(test)]
 mod tests;
 
@@ -82,6 +83,22 @@ impl SourcePlugin for GsmarenaPlugin {
                     worker::run_download_all(path, h);
                 })
             }
+            Some("url_import") => {
+                let url = v["url"].as_str().unwrap_or("").to_string();
+                if url.is_empty() { return false; }
+                let path = ctx.project_path.to_path_buf();
+                let queue = ctx.import_queue.clone();
+                ctx.workers.spawn(name, "gsmarena_api", args, move |h| {
+                    worker::run_url_import(url, path, queue, h);
+                })
+            }
+            Some("update_codenames") => {
+                let path = ctx.project_path.to_path_buf();
+                let queue = ctx.import_queue.clone();
+                ctx.workers.spawn(name, "gsmarena_api", args, move |h| {
+                    worker::run_update_codenames(path, queue, h);
+                })
+            }
             _ => false,
         }
     }
@@ -96,7 +113,9 @@ impl GsmarenaPlugin {
         let brand_val = brand_input.clone();
 
         ui.horizontal(|ui| {
-            if (ui.button("Import brand").clicked() || enter) && !brand_val.is_empty() {
+            let import_btn = ui.button("Import brand")
+                .on_hover_text("Fetch phone list + specs for the brand, then import all models as timeline events. Variants (Wi-Fi / LTE / etc.) become separate events.");
+            if (import_btn.clicked() || enter) && !brand_val.is_empty() {
                 let path = ctx.project_path.to_path_buf();
                 let queue = ctx.import_queue.clone();
                 let query = brand_val.clone();
@@ -106,25 +125,48 @@ impl GsmarenaPlugin {
                     move |h| worker::run_brand_import(query, path, queue, h),
                 );
             }
-            if ui.button("Download all").clicked() {
-                let path = ctx.project_path.to_path_buf();
-                ctx.workers.spawn(
-                    "gsmarena::download_all", "gsmarena_api",
-                    serde_json::json!({ "kind": "download_all" }).to_string(),
-                    move |h| worker::run_download_all(path, h),
-                );
-            }
+            ui.button("Download all")
+                .on_hover_text("Cache phone listings for every brand (no specs/details). Use 'Import →' or 'Import brand' afterwards to bring models into the timeline.")
+                .clicked().then(|| {
+                    let path = ctx.project_path.to_path_buf();
+                    ctx.workers.spawn(
+                        "gsmarena::download_all", "gsmarena_api",
+                        serde_json::json!({ "kind": "download_all" }).to_string(),
+                        move |h| worker::run_download_all(path, h),
+                    );
+                });
         });
+
+        ui.add_space(6.0);
+        ui.label("Or import a single device by URL:");
+        let url_input = state.entry("gsmarena_api::_url".into()).or_default();
+        ui.text_edit_singleline(url_input)
+            .on_hover_text("Paste a GSMArena device URL, e.g. https://www.gsmarena.com/samsung_galaxy_tab_a_10_1_(2016)-8090.php\nVariants shown in the page's swiper (Wi-Fi / LTE / etc.) are imported as separate events.");
+        let _url_enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let url_val = url_input.clone();
+        ui.button("Import from URL")
+            .on_hover_text("Fetch specs for this exact device + its variants, then import them as timeline events. Only this model is imported — not the whole brand.")
+            .clicked().then(|| {
+                if !url_val.is_empty() {
+                    let path = ctx.project_path.to_path_buf();
+                    let queue = ctx.import_queue.clone();
+                    ctx.workers.spawn(
+                        format!("gsmarena::url_import::{}", url_val.len()), "gsmarena_api",
+                        serde_json::json!({ "kind": "url_import", "url": url_val }).to_string(),
+                        move |h| worker::run_url_import(url_val, path, queue, h),
+                    );
+                }
+            });
 
         let refresh = ui.small_button("⟳").on_hover_text("Refresh brand list").clicked();
         if refresh || !state.contains_key("gsmarena_api::_brands_json") {
             if let Ok(pdb) = db::PluginDb::open_ro(ctx.project_path) {
                 #[derive(serde::Serialize, serde::Deserialize)]
                 struct BC { name: String, id: String, phones: usize, details: usize }
-                let list: Vec<BC> = pdb.get_brands().unwrap_or_default().into_iter().map(|b| BC {
-                    phones: pdb.phone_count_for_brand(&b.id) as usize,
-                    details: pdb.detail_count_for_brand(&b.id) as usize,
-                    name: b.name, id: b.id,
+                let counts = pdb.get_brand_counts().unwrap_or_default();
+                let list: Vec<BC> = pdb.get_brands().unwrap_or_default().into_iter().map(|b| {
+                    let (phones, details) = counts.get(&b.id).copied().unwrap_or_default();
+                    BC { name: b.name, id: b.id, phones, details }
                 }).collect();
                 state.insert("gsmarena_api::_brands_json".into(), serde_json::to_string(&list).unwrap_or_default());
             }
@@ -133,6 +175,23 @@ impl GsmarenaPlugin {
         struct BrandCache { name: String, id: String, phones: usize, details: usize }
         let brands: Vec<BrandCache> = state.get("gsmarena_api::_brands_json")
             .and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
+        ui.add_space(4.0);
+        ui.separator();
+        ui.horizontal(|ui| {
+            if ui.small_button("Update codename list")
+                .on_hover_text("Fetches the latest MobileModels-csv data and re-imports all cached brands so existing timeline events get updated codename tags.")
+                .clicked()
+            {
+                let path = ctx.project_path.to_path_buf();
+                let queue = ctx.import_queue.clone();
+                ctx.workers.spawn(
+                    "gsmarena::update_codenames", "gsmarena_api",
+                    serde_json::json!({ "kind": "update_codenames" }).to_string(),
+                    move |h| worker::run_update_codenames(path, queue, h),
+                );
+            }
+        });
+
         if !brands.is_empty() {
             ui.add_space(8.0);
             ui.collapsing(format!("Cached brands ({})", brands.len()), |ui| {
@@ -146,25 +205,29 @@ impl GsmarenaPlugin {
                             ).small().weak());
                             let bid = brand.id.clone();
                             let bname = brand.name.clone();
-                            if ui.small_button("⬇ Download").clicked() {
-                                let path = ctx.project_path.to_path_buf();
-                                ctx.workers.spawn(
-                                    format!("gsmarena::download::{}", bid.to_lowercase()), "gsmarena_api",
-                                    serde_json::json!({ "kind": "download_brand", "brand_id": bid, "brand_name": bname }).to_string(),
-                                    move |h| worker::run_download_brand(bid, bname, path, h),
-                                );
-                            }
+                            ui.small_button("⬇ Download")
+                                .on_hover_text("Download phone list + specs for this brand into local cache (no import yet). Set Details TTL = -1 in Settings to force a full re-fetch including variants.")
+                                .clicked().then(|| {
+                                    let path = ctx.project_path.to_path_buf();
+                                    ctx.workers.spawn(
+                                        format!("gsmarena::download::{}", bid.to_lowercase()), "gsmarena_api",
+                                        serde_json::json!({ "kind": "download_brand", "brand_id": bid, "brand_name": bname }).to_string(),
+                                        move |h| worker::run_download_brand(bid, bname, path, h),
+                                    );
+                                });
                             let bid = brand.id.clone();
                             let bname = brand.name.clone();
-                            if ui.small_button("Import →").clicked() {
-                                let path = ctx.project_path.to_path_buf();
-                                let queue = ctx.import_queue.clone();
-                                ctx.workers.spawn(
-                                    format!("gsmarena::cache::{}", bid.to_lowercase()), "gsmarena_api",
-                                    serde_json::json!({ "kind": "import_cache", "brand_id": bid, "brand_name": bname }).to_string(),
-                                    move |h| worker::run_import_from_cache(bid, bname, path, queue, h),
-                                );
-                            }
+                            ui.small_button("Import →")
+                                .on_hover_text("Import all cached phones for this brand into the timeline. Each model (and its variants) becomes a separate event. Run ⬇ Download first to refresh specs.")
+                                .clicked().then(|| {
+                                    let path = ctx.project_path.to_path_buf();
+                                    let queue = ctx.import_queue.clone();
+                                    ctx.workers.spawn(
+                                        format!("gsmarena::cache::{}", bid.to_lowercase()), "gsmarena_api",
+                                        serde_json::json!({ "kind": "import_cache", "brand_id": bid, "brand_name": bname }).to_string(),
+                                        move |h| worker::run_import_from_cache(bid, bname, path, queue, h),
+                                    );
+                                });
                             ui.end_row();
                         }
                     });

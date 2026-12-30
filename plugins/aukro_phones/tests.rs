@@ -18,6 +18,7 @@ fn db_upsert_and_query() {
         condition: Some("used".into()),
         fetched_at: Utc::now(),
         finished: false,
+        shipping: vec![],
     };
     db.upsert_listing(&listing).unwrap();
     assert_eq!(db.listing_count(), 1);
@@ -38,6 +39,7 @@ fn db_upsert_updates_price() {
         end_time: None, price_czk: Some(10000), seller: None, url: None,
         brand: Some("Samsung".into()), condition: None,
         fetched_at: Utc::now(), finished: false,
+        shipping: vec![],
     };
     db.upsert_listing(&listing).unwrap();
     db.update_price_and_status("456", Some(9500), false).unwrap();
@@ -111,6 +113,7 @@ fn build_import_data_produces_events() {
             url: Some("https://aukro.cz/item/1".into()),
             brand: Some("Apple".into()), condition: Some("used".into()),
             fetched_at: Utc::now(), finished: false,
+            shipping: vec![],
         },
         Listing {
             id: "2".into(), title: "Samsung Galaxy S24".into(),
@@ -118,6 +121,7 @@ fn build_import_data_produces_events() {
             price_czk: Some(12000), seller: None,
             url: None, brand: Some("Samsung".into()), condition: None,
             fetched_at: Utc::now(), finished: false,
+            shipping: vec![],
         },
     ];
 

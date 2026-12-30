@@ -46,6 +46,21 @@ fn test_parse_announced_date() {
 }
 
 #[test]
+fn test_parse_phone_detail_variants() {
+    let detail = parse_phone_detail(test_html::DETAIL_VARIANTS_HTML);
+    assert_eq!(detail.variants.len(), 3);
+    let wifi = detail.variants.iter().find(|(id, _, _)| id == "t580").unwrap();
+    assert_eq!(wifi.0, "t580");
+    assert_eq!(wifi.1, "Samsung Galaxy Tab A 10.1 Wi-Fi");
+    assert_eq!(wifi.2, "");
+    let lte = detail.variants.iter().find(|(id, _, _)| id == "t585").unwrap();
+    assert_eq!(lte.1, "Samsung Galaxy Tab A 10.1 LTE");
+    // No SPEC_VERSIONS on DETAIL_HTML → variants empty
+    let no_variants = parse_phone_detail(test_html::DETAIL_HTML);
+    assert!(no_variants.variants.is_empty());
+}
+
+#[test]
 fn test_parse_phone_detail() {
     let detail = parse_phone_detail(test_html::DETAIL_HTML);
 
@@ -115,13 +130,13 @@ fn test_db_phone_details() {
 
     let mut specs: HashMap<String, HashMap<String, String>> = HashMap::new();
     specs.entry("Battery".into()).or_default().insert("Type".into(), "Li-Ion 4000 mAh".into());
-    db.upsert_phone_detail("samsung_galaxy_s24-12345", &specs).unwrap();
+    db.upsert_phone_detail("samsung_galaxy_s24-12345", &specs, &[]).unwrap();
 
     let detail = db.get_phone_detail("samsung_galaxy_s24-12345").unwrap();
     assert!(detail.specs_json.contains("4000 mAh"));
 
     // Idempotent
-    db.upsert_phone_detail("samsung_galaxy_s24-12345", &specs).unwrap();
+    db.upsert_phone_detail("samsung_galaxy_s24-12345", &specs, &[]).unwrap();
     assert!(db.get_phone_detail("samsung_galaxy_s24-12345").is_some());
 }
 

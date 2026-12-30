@@ -237,6 +237,29 @@ pub struct FilterState {
     /// Forced false when show_source_bar is true.
     #[serde(default = "default_compact_source_cols")]
     pub compact_source_cols: bool,
+    /// Show a column of star/useless quick-action buttons next to each event row.
+    #[serde(default)]
+    pub show_star_axis: bool,
+}
+
+impl FilterState {
+    /// Returns true if the fields that drive layout (column/row assignment) differ.
+    /// Excludes render-only fields: time_format, show_time_axis, time_axis_right.
+    pub fn layout_changed_vs(&self, other: &FilterState) -> bool {
+        self.tag_query        != other.tag_query
+        || self.name_query    != other.name_query
+        || self.desc_query    != other.desc_query
+        || self.show_events   != other.show_events
+        || self.show_connections  != other.show_connections
+        || self.source_ids    != other.source_ids
+        || self.partial_conn_match != other.partial_conn_match
+        || self.graph_horizontal != other.graph_horizontal
+        || self.time_spacing  != other.time_spacing
+        || self.source_gap    != other.source_gap
+        || self.show_source_bar != other.show_source_bar
+        || self.compact_source_cols != other.compact_source_cols
+        || self.show_star_axis != other.show_star_axis
+    }
 }
 
 impl Default for FilterState {
@@ -257,6 +280,7 @@ impl Default for FilterState {
             time_format: default_time_format(),
             show_source_bar: false,
             compact_source_cols: true,
+            show_star_axis: false,
         }
     }
 }

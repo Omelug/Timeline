@@ -3,6 +3,61 @@ use crate::plugin::ImportKind;
 use crate::plugins;
 use crate::workers::WorkerCmd;
 
+const SOURCE_ROOT: &str = env!("CARGO_MANIFEST_DIR");
+
+fn spawn_bg<F>(label: impl Into<String>, f: F) -> BgJobState
+where
+    F: FnOnce() -> (bool, String) + Send + 'static,
+{
+    let result = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let result2 = std::sync::Arc::clone(&result);
+    std::thread::spawn(move || {
+        let r = f();
+        *result2.lock().unwrap() = Some(r);
+    });
+    BgJobState::Running { label: label.into(), result }
+}
+
+fn git_sync_repo(repo: &ExternalPluginRepo) -> (bool, String) {
+    let dir = std::path::PathBuf::from(SOURCE_ROOT).join("plugins").join(&repo.dir);
+    let (args, cwd): (Vec<&str>, std::path::PathBuf) = if dir.exists() {
+        (vec!["-C", dir.to_str().unwrap_or(""), "pull"], std::path::PathBuf::from(SOURCE_ROOT))
+    } else {
+        (vec!["clone", "--branch", repo.branch.as_str(), repo.url.as_str(), dir.to_str().unwrap_or("")],
+         std::path::PathBuf::from(SOURCE_ROOT).join("plugins"))
+    };
+    match std::process::Command::new("git").args(&args).current_dir(&cwd).output() {
+        Ok(out) => {
+            let ok = out.status.success();
+            let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            (ok, if ok { format!("Synced {}", repo.dir) } else { msg })
+        }
+        Err(e) => (false, format!("git: {e}")),
+    }
+}
+
+fn run_cargo_build() -> (bool, String) {
+    match std::process::Command::new("cargo")
+        .args(["build"])
+        .current_dir(SOURCE_ROOT)
+        .output()
+    {
+        Ok(out) => {
+            let ok = out.status.success();
+            let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            (ok, if ok { "Build succeeded".into() } else { msg })
+        }
+        Err(e) => (false, format!("cargo: {e}")),
+    }
+}
+
+fn reexec() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::process::Command::new(exe).spawn();
+    }
+    std::process::exit(0);
+}
+
 impl App {
     pub(super) fn plugins_panel(&mut self, ctx: &egui::Context) {
         let mut do_import_file: Option<String> = None;
@@ -302,6 +357,131 @@ impl App {
                     if !self.import_msg.is_empty() {
                         ui.add_space(8.0);
                         ui.label(egui::RichText::new(&self.import_msg).weak());
+                    }
+
+                    // ── External plugins from git ────────────────────────────
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(4.0);
+                    ui.label("External Plugins");
+                    ui.weak("Git repos compiled in on rebuild. Each plugin's mod.rs must export: pub fn register() -> Box<dyn SourcePlugin>");
+
+                    let busy = matches!(self.ext_job, BgJobState::Running { .. });
+
+                    // Poll background job — extract before reassigning to avoid borrow conflict
+                    let poll = if let BgJobState::Running { ref result, ref label } = self.ext_job {
+                        result.lock().unwrap().take().map(|r| (label.clone(), r))
+                    } else {
+                        None
+                    };
+                    if let Some((label, (success, msg))) = poll {
+                        if success && label.starts_with("sync:") {
+                            let dir = label.trim_start_matches("sync:").to_string();
+                            for repo in &mut self.external_repos {
+                                if repo.dir == dir {
+                                    repo.last_synced = Some(chrono::Utc::now());
+                                }
+                            }
+                            self.save_external_repos();
+                        }
+                        let do_reexec = success && !label.starts_with("sync:");
+                        self.ext_job = BgJobState::Done { success, msg };
+                        if do_reexec { reexec(); }
+                    }
+
+                    // Repo list
+                    let mut remove_idx: Option<usize> = None;
+                    let mut do_sync: Option<usize> = None;
+                    for (i, repo) in self.external_repos.iter().enumerate() {
+                        ui.add_space(4.0);
+                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(&repo.dir).strong());
+                                ui.weak(&repo.url);
+                            });
+                            ui.horizontal(|ui| {
+                                if let Some(t) = repo.last_synced {
+                                    ui.weak(format!("synced {}", t.format("%Y-%m-%d %H:%M")));
+                                }
+                                let sync_btn = ui.add_enabled(!busy, egui::Button::new("Sync"));
+                                if sync_btn.clicked() { do_sync = Some(i); }
+                                if ui.add_enabled(!busy, egui::Button::new("✕ Remove")).clicked() {
+                                    remove_idx = Some(i);
+                                }
+                            });
+                        });
+                    }
+
+                    if let Some(i) = remove_idx {
+                        self.external_repos.remove(i);
+                        self.save_external_repos();
+                    }
+                    if let Some(i) = do_sync {
+                        let repo = self.external_repos[i].clone();
+                        let dir = repo.dir.clone();
+                        self.ext_job = spawn_bg(format!("sync:{dir}"), move || git_sync_repo(&repo));
+                    }
+
+                    // Add form
+                    if self.ext_add_open {
+                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("URL:");
+                                ui.text_edit_singleline(&mut self.ext_url_input);
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Dir:");
+                                ui.text_edit_singleline(&mut self.ext_dir_input);
+                                ui.label("Branch:");
+                                ui.text_edit_singleline(&mut self.ext_branch_input);
+                            });
+                            ui.horizontal(|ui| {
+                                let valid = !self.ext_url_input.is_empty() && !self.ext_dir_input.is_empty();
+                                if ui.add_enabled(valid, egui::Button::new("Add")).clicked() {
+                                    self.external_repos.push(ExternalPluginRepo {
+                                        url: self.ext_url_input.clone(),
+                                        dir: self.ext_dir_input.clone(),
+                                        branch: if self.ext_branch_input.is_empty() {
+                                            "main".into()
+                                        } else {
+                                            self.ext_branch_input.clone()
+                                        },
+                                        last_synced: None,
+                                    });
+                                    self.save_external_repos();
+                                    self.ext_url_input.clear();
+                                    self.ext_dir_input.clear();
+                                    self.ext_branch_input.clear();
+                                    self.ext_add_open = false;
+                                }
+                                if ui.button("Cancel").clicked() {
+                                    self.ext_add_open = false;
+                                }
+                            });
+                        });
+                    } else if ui.button("+ Add git repo").clicked() {
+                        self.ext_add_open = true;
+                    }
+
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        let rebuild_btn = ui.add_enabled(!busy, egui::Button::new("Rebuild & Reload"));
+                        if rebuild_btn.on_hover_text("Runs cargo build then restarts the app").clicked() {
+                            self.ext_job = spawn_bg("build", run_cargo_build);
+                        }
+                    });
+
+                    // Job status
+                    match &self.ext_job {
+                        BgJobState::Idle => {}
+                        BgJobState::Running { label, .. } => {
+                            ui.spinner();
+                            ui.weak(label.trim_start_matches("sync:"));
+                        }
+                        BgJobState::Done { success, msg } => {
+                            let color = if *success { Color32::GREEN } else { Color32::RED };
+                            ui.label(egui::RichText::new(msg).color(color).small());
+                        }
                     }
                 });
             }

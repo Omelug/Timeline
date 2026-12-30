@@ -50,7 +50,7 @@ pub fn apply_import(store: &dyn Store, data: ImportData, plugin_id: Option<&str>
             if let Some(mut doc) = events.iter().find(|e| e.info.id == uid).cloned() {
                 doc.time = ev.time;
                 doc.info.description = ev.description;
-                doc.info.tags = tag_set;
+                doc.info.tags.extend(tag_set); // merge: preserve user-added tags
                 batch.push(doc);
             }
         } else {

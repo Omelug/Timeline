@@ -1,6 +1,8 @@
 <component name="ProjectDictionaryState">
   <dictionary name="project">
     <words>
+      <w>aukro</w>
+      <w>bname</w>
       <w>gsmarena</w>
       <w>libegl</w>
       <w>libgl</w>
@@ -8,6 +10,7 @@
       <w>libwayland</w>
       <w>libxcb</w>
       <w>libxkbcommon</w>
+      <w>subdirs</w>
       <w>xfixes</w>
     </words>
   </dictionary>

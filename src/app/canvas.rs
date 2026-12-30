@@ -93,7 +93,7 @@ impl App {
         let horiz = self.filter.graph_horizontal;
 
         if self.data_version != self.timeline_cache_version
-            || self.filter != self.timeline_cache_filter
+            || self.filter.layout_changed_vs(&self.timeline_cache_filter)
         {
             let t = web_time::Instant::now();
             self.rebuild_timeline_cache();
@@ -308,6 +308,20 @@ impl App {
             .map(|e| (e.info.id, e.sources.clone()))
             .collect();
 
+        // ── Source plugin index for canvas decorations ────────────────────────
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let all_plugins = crate::plugins::all();
+            self.timeline_cache_src_plugin_idx = self.sources.iter()
+                .filter_map(|s| {
+                    s.source_id.as_deref().and_then(|sid| {
+                        all_plugins.iter().position(|p| p.plugin_id() == sid)
+                            .map(|i| (s.id, i))
+                    })
+                })
+                .collect();
+        }
+
         self.timeline_cache_version = self.data_version;
         self.timeline_cache_filter = self.filter.clone();
     }
@@ -409,9 +423,19 @@ impl App {
 
         let show_time_axis = self.filter.show_time_axis;
         let time_axis_right = self.filter.time_axis_right;
+        let _show_star_axis = self.filter.show_star_axis && !horiz;
         // Extra x-margin in vertical mode for a left-side timestamp column.
         const TIME_AXIS_W: f32 = 56.0;
-        let slot_lo_pad = pad + if !horiz && show_time_axis && !time_axis_right { TIME_AXIS_W } else { 0.0 };
+        // Sum axis widths from all active view plugins.
+        #[cfg(not(target_arch = "wasm32"))]
+        let view_axis_total: f32 = if !horiz {
+            self.view_plugins.iter().map(|vp| vp.axis_width(&self.filter)).sum()
+        } else { 0.0 };
+        #[cfg(target_arch = "wasm32")]
+        let view_axis_total: f32 = 0.0;
+        let slot_lo_pad = pad
+            + if !horiz && show_time_axis && !time_axis_right { TIME_AXIS_W } else { 0.0 }
+            + view_axis_total;
 
         // Per-row offsets along the time axis (from the content start, after header).
         let avail = if horiz { ui.available_size().x } else { ui.available_size().y };
@@ -465,6 +489,7 @@ impl App {
 
         let mut do_select: Option<(bool, Selected)> = None;
         let mut do_scroll_rect: Option<egui::Rect> = None;
+        let mut do_view_action: Option<crate::plugin::ViewAction> = None;
 
         {
             // ── drawing scope (read-only borrows of cache) ────────────────────
@@ -480,6 +505,11 @@ impl App {
             let src_color_map = &self.timeline_cache_src_colors;
             let conn_colors = &self.timeline_cache_conn_colors;
             let ev_src_cols_cache = &self.timeline_cache_ev_src_cols;
+            let now = chrono::Utc::now();
+            #[cfg(not(target_arch = "wasm32"))]
+            let src_plugin_idx = &self.timeline_cache_src_plugin_idx;
+            #[cfg(not(target_arch = "wasm32"))]
+            let all_src_plugins = crate::plugins::all();
 
             // Which sources / connection are highlighted by the current selection
             let sel_event_sources = match self.selected {
@@ -829,6 +859,55 @@ impl App {
                     );
                 }
 
+                // ── Source plugin decorations (e.g. aukro ended strikethrough) ─
+                #[cfg(not(target_arch = "wasm32"))]
+                for src_id in &ev.sources {
+                    if let Some(&pi) = src_plugin_idx.get(src_id) {
+                        if let Some(plugin) = all_src_plugins.get(pi) {
+                            for dec in plugin.event_decorations(ev, &self.tags, now) {
+                                match dec {
+                                    crate::plugin::EventDecoration::Strikethrough { color } => {
+                                        painter.line_segment(
+                                            [
+                                                egui::pos2(node_pos.x - node_r, node_pos.y),
+                                                egui::pos2(node_pos.x + node_r, node_pos.y),
+                                            ],
+                                            egui::Stroke::new(2.0, color),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ── View plugin row elements (star axis etc.) ─────────────────
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    // axis_x = left edge of the view-plugin column zone (or 0 if no zone active)
+                    let view_axis_x = if view_axis_total > 0.0 {
+                        origin.x + pad + if show_time_axis && !time_axis_right { TIME_AXIS_W } else { 0.0 }
+                    } else {
+                        0.0
+                    };
+                    // Consume click only if no action has been captured yet; always draw.
+                    let row_click = if do_view_action.is_none() { click } else { None };
+                    for vp in &self.view_plugins {
+                        let ctx = crate::plugin::ViewDrawCtx {
+                            ev,
+                            tags: &self.tags,
+                            node_pos,
+                            node_r,
+                            axis_x: view_axis_x,
+                            click: row_click,
+                        };
+                        if let Some(action) = vp.draw_row(&painter, ctx) {
+                            do_view_action = Some(action);
+                            break;
+                        }
+                    }
+                }
+
                 let text_color = if is_dim {
                     Color32::from_gray(120)
                 } else {
@@ -885,7 +964,14 @@ impl App {
                 // ── Time axis label ───────────────────────────────────────────
                 if show_time_axis {
                     if let Some(ts) = ev.time {
-                        let time_str = ts.format(&self.filter.time_format).to_string();
+                        let time_str = {
+                            let mut buf = String::new();
+                            if std::fmt::write(&mut buf, format_args!("{}", ts.format(&self.filter.time_format))).is_ok() {
+                                buf
+                            } else {
+                                ts.format("%Y-%m-%d").to_string()
+                            }
+                        };
                         let tc = Color32::from_gray(130);
                         if horiz {
                             // Vertical mode is x=time; for horizontal, x=time too.
@@ -950,6 +1036,27 @@ impl App {
             ui.scroll_to_rect(rect, Some(egui::Align::Center));
             self.scroll_to_event = None;
         }
+
+        // ── View plugin action ────────────────────────────────────────────────
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(action) = do_view_action {
+            match action {
+                crate::plugin::ViewAction::ToggleTag { event_id, tag_path } => {
+                    if let Some(tag_id) = self.find_or_create_tag_path(&tag_path) {
+                        self.update_event_tags(event_id, |ev| {
+                            if !ev.info.tags.insert(tag_id) {
+                                ev.info.tags.remove(&tag_id);
+                            }
+                        });
+                    }
+                }
+                crate::plugin::ViewAction::RemoveTag { event_id, tag_path } => {
+                    if let Some(tag_id) = self.find_or_create_tag_path(&tag_path) {
+                        self.update_event_tags(event_id, |ev| { ev.info.tags.remove(&tag_id); });
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -997,3 +1104,4 @@ fn draw_slot_label(
     ts.angle = angle;
     painter.add(ts);
 }
+
