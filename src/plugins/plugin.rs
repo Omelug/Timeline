@@ -78,6 +78,22 @@ pub trait SourcePlugin: Send + Sync {
         _tags: &[crate::model::TagDoc],
         _now: DateTime<Utc>,
     ) -> Vec<EventDecoration> { vec![] }
+
+    /// Optional override for how this event's circle looks.
+    fn node_style(&self, _ev: &crate::model::EventDoc, _tags: &[crate::model::TagDoc], _now: chrono::DateTime<chrono::Utc>) -> Option<NodeStyle> { None }
+
+    /// If true, `event_decorations`, `node_style`, and `event_thumbnail_url` are
+    /// called for ALL visible events, not just events owned by this plugin's source.
+    fn decorate_global(&self) -> bool { false }
+
+    /// Return a thumbnail image URL for `ev` if this plugin has one, else None.
+    /// `all_tags` is the full tag list; filter by `ev.info.tags` to find matches.
+    /// Only called when `decorate_global()` returns true.
+    fn event_thumbnail_url(
+        &self,
+        _ev: &crate::model::EventDoc,
+        _all_tags: &[crate::model::TagDoc],
+    ) -> Option<String> { None }
 }
 
 // ── Canvas decoration types ───────────────────────────────────────────────────
@@ -87,6 +103,23 @@ pub trait SourcePlugin: Send + Sync {
 pub enum EventDecoration {
     /// Draw a horizontal strikethrough line through the event circle.
     Strikethrough { color: egui::Color32 },
+    /// Draw a ring (border) around the event circle.
+    Ring { width: f32, color: egui::Color32 },
+    /// Draw a small text/emoji overlay above the event circle.
+    Icon { glyph: &'static str, color: egui::Color32 },
+}
+
+/// Override for the event circle's visual appearance.
+#[derive(Clone)]
+pub struct NodeStyle {
+    /// Override fill color. None = use source color.
+    pub fill: Option<egui::Color32>,
+    /// Radius multiplier. 1.0 = default.
+    pub radius_scale: f32,
+}
+
+impl Default for NodeStyle {
+    fn default() -> Self { Self { fill: None, radius_scale: 1.0 } }
 }
 
 // ── View plugin (canvas UI injection) ────────────────────────────────────────
@@ -99,6 +132,8 @@ pub struct ViewDrawCtx<'a> {
     pub node_r: f32,
     /// Left edge of this plugin's reserved axis column.
     pub axis_x: f32,
+    /// Width of this plugin's reserved axis column.
+    pub axis_w: f32,
     pub click: Option<egui::Pos2>,
 }
 
