@@ -240,6 +240,18 @@ pub struct FilterState {
     /// Show a column of star/useless quick-action buttons next to each event row.
     #[serde(default)]
     pub show_star_axis: bool,
+    /// Show a column with aukro price + cheapest shipping total next to each event row.
+    #[serde(default)]
+    pub show_price_axis: bool,
+    /// Show a column with aukro watchers/bidders count next to each event row.
+    #[serde(default)]
+    pub show_watchers_axis: bool,
+    /// Show inline YouTube thumbnails below event labels (increases row step to 90 px).
+    #[serde(default)]
+    pub show_yt_thumbnails: bool,
+    /// Display order of view plugin axes (by plugin name). Empty = registration order.
+    #[serde(default)]
+    pub axis_order: Vec<String>,
 }
 
 impl FilterState {
@@ -259,6 +271,10 @@ impl FilterState {
         || self.show_source_bar != other.show_source_bar
         || self.compact_source_cols != other.compact_source_cols
         || self.show_star_axis != other.show_star_axis
+        || self.show_price_axis != other.show_price_axis
+        || self.show_watchers_axis != other.show_watchers_axis
+        || self.show_yt_thumbnails != other.show_yt_thumbnails
+        || self.axis_order != other.axis_order
     }
 }
 
@@ -281,6 +297,10 @@ impl Default for FilterState {
             show_source_bar: false,
             compact_source_cols: true,
             show_star_axis: false,
+            show_price_axis: false,
+            show_watchers_axis: false,
+            show_yt_thumbnails: false,
+            axis_order: Vec::new(),
         }
     }
 }

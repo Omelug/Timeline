@@ -2,6 +2,24 @@ use super::*;
 use super::picker::{create_cancel_buttons, pair_picker, sorted_event_choices, tag_editor, FormAction};
 use chrono::Timelike;
 
+fn axis_enabled_by_name(filter: &FilterState, name: &str) -> bool {
+    match name {
+        "Star"           => filter.show_star_axis,
+        "Aukro Price"    => filter.show_price_axis,
+        "Aukro Watchers" => filter.show_watchers_axis,
+        _ => false,
+    }
+}
+
+fn axis_set_enabled_by_name(filter: &mut FilterState, name: &str, enabled: bool) {
+    match name {
+        "Star"           => filter.show_star_axis    = enabled,
+        "Aukro Price"    => filter.show_price_axis   = enabled,
+        "Aukro Watchers" => filter.show_watchers_axis = enabled,
+        _ => {}
+    }
+}
+
 fn link_regex() -> &'static regex::Regex {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     RE.get_or_init(|| regex::Regex::new(r"\[([^]]+)]\((event|tag)://([^)]+)\)").unwrap())
@@ -256,10 +274,7 @@ impl App {
                                     ui.add(egui::Slider::new(&mut draft.source_gap, 5.0..=80.0)
                                         .text("Source gap")
                                         .step_by(1.0));
-                                    ui.horizontal(|ui| {
-                                        ui.toggle_value(&mut draft.show_star_axis, "⭐ Star axis")
-                                            .on_hover_text("Show star/useless quick-action buttons next to each event (vertical mode only)");
-                                    });
+                                    // Axis list is rendered outside this closure (needs self.*)
                                     ui.horizontal(|ui| {
                                         ui.toggle_value(&mut draft.show_time_axis, "⏱ Time axis")
                                             .on_hover_text("Show timestamp next to each event");
@@ -295,6 +310,104 @@ impl App {
                                         }
                                     });
                                 });
+                            // ── Axis order (draggable list) ─────────────────
+                            // Rendered after the indent closure so we can access
+                            // both `draft` and `self.*` fields without borrow conflicts.
+                                // Populate axis_order from plugin registration on first open.
+                                if draft.axis_order.is_empty() {
+                                    draft.axis_order = self.view_plugins.iter()
+                                        .map(|p| p.name().to_string()).collect();
+                                }
+
+                                let mouse_y = ui.input(|i| i.pointer.hover_pos().map(|p| p.y));
+                                let is_dragging = self.axis_drag_name.is_some();
+
+                                // Update insertion index from mouse position + stored row tops.
+                                if is_dragging {
+                                    if let Some(my) = mouse_y {
+                                        let n = draft.axis_order.len();
+                                        let mut new_insert = n;
+                                        for (i, &top) in self.axis_row_tops.iter().enumerate() {
+                                            if my < top + 10.0 { // 10 ≈ half of ~20px row height
+                                                new_insert = i;
+                                                break;
+                                            }
+                                        }
+                                        self.axis_drag_insert = new_insert;
+                                    }
+                                }
+
+                                ui.separator();
+                                ui.label(egui::RichText::new("Axes").small().strong());
+
+                                let n = draft.axis_order.len();
+                                let mut new_row_tops: Vec<f32> = Vec::with_capacity(n);
+
+                                for i in 0..n {
+                                    let name = draft.axis_order[i].clone();
+                                    let is_this_dragged = self.axis_drag_name.as_deref() == Some(&name);
+                                    let cur_insert = self.axis_drag_insert;
+
+                                    // Drop indicator line before this row.
+                                    if is_dragging && cur_insert == i {
+                                        let y = ui.cursor().top();
+                                        let xr = ui.available_rect_before_wrap().x_range();
+                                        ui.painter().hline(xr, y, egui::Stroke::new(2.0, egui::Color32::from_rgb(80, 140, 230)));
+                                    }
+
+                                    new_row_tops.push(ui.cursor().top());
+
+                                    let enabled = axis_enabled_by_name(draft, &name);
+                                    let mut new_en = enabled;
+                                    let mut drag_started = false;
+
+                                    // Row: drag handle + enable toggle.
+                                    // Closure captures only locals — not self or draft.
+                                    ui.horizontal(|ui| {
+                                        let handle = ui.add(egui::Label::new("⠿").sense(egui::Sense::drag()));
+                                        if handle.drag_started() { drag_started = true; }
+
+                                        let col = if is_this_dragged {
+                                            egui::Color32::from_gray(80)
+                                        } else {
+                                            egui::Color32::from_gray(220)
+                                        };
+                                        ui.checkbox(&mut new_en, egui::RichText::new(&name).color(col));
+                                    });
+
+                                    if drag_started {
+                                        self.axis_drag_name = Some(name.clone());
+                                        self.axis_drag_insert = i;
+                                    }
+                                    if new_en != enabled {
+                                        axis_set_enabled_by_name(draft, &name, new_en);
+                                    }
+                                }
+
+                                // Drop indicator at end of list.
+                                if is_dragging && self.axis_drag_insert >= n {
+                                    let y = ui.cursor().top();
+                                    let xr = ui.available_rect_before_wrap().x_range();
+                                    ui.painter().hline(xr, y, egui::Stroke::new(2.0, egui::Color32::from_rgb(80, 140, 230)));
+                                }
+
+                                self.axis_row_tops = new_row_tops;
+
+                                // Apply reorder on mouse release.
+                                let released = ui.input(|i| i.pointer.any_released());
+                                let is_dragging2 = self.axis_drag_name.is_some();
+                                if released && is_dragging2 {
+                                    if let Some(dname) = self.axis_drag_name.take() {
+                                        if let Some(old_i) = draft.axis_order.iter().position(|n| n == &dname) {
+                                            let raw = self.axis_drag_insert;
+                                            // Adjust for the gap left by removing old_i.
+                                            let insert_i = if raw > old_i { raw.saturating_sub(1) } else { raw };
+                                            draft.axis_order.remove(old_i);
+                                            let insert_i = insert_i.min(draft.axis_order.len());
+                                            draft.axis_order.insert(insert_i, dname);
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -311,12 +424,16 @@ impl App {
                         self.filter.show_time_axis      = draft.show_time_axis;
                         self.filter.time_axis_right     = draft.time_axis_right;
                         self.filter.show_star_axis      = draft.show_star_axis;
+                        self.filter.show_price_axis     = draft.show_price_axis;
+                        self.filter.show_watchers_axis  = draft.show_watchers_axis;
+                        self.filter.show_yt_thumbnails  = draft.show_yt_thumbnails;
                         self.filter.show_events         = draft.show_events;
                         self.filter.show_connections    = draft.show_connections;
                         self.filter.partial_conn_match  = draft.partial_conn_match;
                         self.filter.time_format         = draft.time_format.clone();
                         self.filter.show_source_bar     = draft.show_source_bar;
                         self.filter.compact_source_cols = draft.compact_source_cols;
+                        self.filter.axis_order          = draft.axis_order.clone();
                     }
 
                     if let Some(v) = do_save_view {
@@ -682,6 +799,7 @@ impl App {
             self.show_markdown_with_links(ui, &desc);
         }
     }
+
 
     fn show_markdown_with_links(&mut self, ui: &mut egui::Ui, desc: &str) {
         // Toggle search bar with Ctrl+F
