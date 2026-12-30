@@ -431,7 +431,11 @@ impl App {
         let orphan_col = self.timeline_cache_orphan_col;
 
         let slot_gap = self.filter.source_gap.max(5.0);
-        let step = 34.0_f32;
+        const STEP_DEFAULT: f32 = 34.0;
+        const STEP_WITH_THUMBS: f32 = 90.0;
+        const THUMB_W: f32 = 99.0;
+        const THUMB_H: f32 = 56.0;
+        let step = if self.filter.show_yt_thumbnails { STEP_WITH_THUMBS } else { STEP_DEFAULT };
         let node_r = 7.0_f32;
         let pad = 10.0_f32;
         let header = if has_lanes { 80.0_f32 } else { 20.0_f32 };
@@ -1051,6 +1055,82 @@ impl App {
                     }
                 }
 
+                // ── YouTube thumbnail (vertical mode only) ───────────────────
+                #[cfg(not(target_arch = "wasm32"))]
+                if self.filter.show_yt_thumbnails && !horiz {
+                    let thumb_url: Option<String> = global_src_plugins.iter()
+                        .find_map(|p| p.event_thumbnail_url(ev, &self.tags));
+
+                    if let Some(url) = thumb_url {
+                        let label_x = slot_center(rightmost_col) + node_r + label_gap;
+                        let thumb_rect = egui::Rect::from_min_size(
+                            egui::pos2(label_x, node_pos.y + 10.0),
+                            egui::vec2(THUMB_W, THUMB_H),
+                        );
+
+                        // Upgrade Ready → Loaded (TextureHandle must live on main thread).
+                        {
+                            let mut pending = self.thumbnail_pending.lock().unwrap();
+                            if let Some(ThumbnailPending::Ready { w, h, bytes }) = pending.remove(&url) {
+                                let color_image = egui::ColorImage::from_rgba_unmultiplied(
+                                    [w as usize, h as usize],
+                                    &bytes,
+                                );
+                                let handle = painter.ctx().load_texture(&url, color_image, Default::default());
+                                self.thumbnail_handles.insert(url.clone(), handle);
+                            }
+                        }
+
+                        if let Some(handle) = self.thumbnail_handles.get(&url) {
+                            painter.image(
+                                handle.id(),
+                                thumb_rect,
+                                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                                egui::Color32::WHITE,
+                            );
+                            // Click on thumbnail → open YouTube video.
+                            if let Some(pos) = click {
+                                if thumb_rect.contains(pos) {
+                                    let tag_map: std::collections::HashMap<_, _> =
+                                        self.tags.iter().map(|t| (t.id, t)).collect();
+                                    let yt_url = ev.info.tags.iter().find_map(|tid| {
+                                        let t = tag_map.get(tid)?;
+                                        let full = t.full_name_with(&tag_map);
+                                        let vid = full.strip_prefix("youtube::video::")?;
+                                        if vid.is_empty() { return None; }
+                                        Some(format!("https://youtube.com/watch?v={vid}"))
+                                    });
+                                    if let Some(open_url) = yt_url {
+                                        painter.ctx().open_url(egui::OpenUrl { url: open_url, new_tab: true });
+                                    }
+                                }
+                            }
+                        } else {
+                            // Not loaded yet — ensure fetch is queued.
+                            let mut pending = self.thumbnail_pending.lock().unwrap();
+                            if !pending.contains_key(&url) {
+                                pending.insert(url.clone(), ThumbnailPending::Fetching);
+                                let pending_arc = std::sync::Arc::clone(&self.thumbnail_pending);
+                                let url_clone = url.clone();
+                                std::thread::spawn(move || {
+                                    let result = fetch_thumbnail_bytes(&url_clone);
+                                    let mut p = pending_arc.lock().unwrap();
+                                    match result {
+                                        Ok((w, h, bytes)) => {
+                                            p.insert(url_clone, ThumbnailPending::Ready { w, h, bytes });
+                                        }
+                                        Err(_) => {
+                                            p.insert(url_clone, ThumbnailPending::Failed);
+                                        }
+                                    }
+                                });
+                            }
+                            // Placeholder while loading.
+                            painter.rect_filled(thumb_rect, 2.0, egui::Color32::from_gray(40));
+                        }
+                    }
+                }
+
                 // ── Time axis label ───────────────────────────────────────────
                 if show_time_axis {
                     if let Some(ts) = ev.time {
@@ -1195,3 +1275,17 @@ fn draw_slot_label(
     painter.add(ts);
 }
 
+/// Fetches and JPEG-decodes a thumbnail URL. Returns (width, height, RGBA bytes).
+#[cfg(not(target_arch = "wasm32"))]
+fn fetch_thumbnail_bytes(url: &str) -> Result<(u32, u32, Vec<u8>), String> {
+    let mut reader = ureq::get(url)
+        .call()
+        .map_err(|e| e.to_string())?
+        .into_reader();
+    let mut buf = Vec::new();
+    std::io::Read::read_to_end(&mut reader, &mut buf).map_err(|e| e.to_string())?;
+    let img = image::load_from_memory(&buf).map_err(|e| e.to_string())?;
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    Ok((w, h, rgba.into_raw()))
+}
