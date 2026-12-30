@@ -107,6 +107,15 @@ pub(super) enum UndoOp {
 pub(super) const MAX_UNDO: usize = 100;
 pub(super) const FILTER_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(400);
 
+/// State of a background thumbnail fetch. Only `Fetching` and `Ready`/`Failed`
+/// live here — `TextureHandle` is not Send, so loaded textures go in `App::thumbnail_handles`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) enum ThumbnailPending {
+    Fetching,
+    Ready { w: u32, h: u32, bytes: Vec<u8> },
+    Failed,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct TimelineEdge {
     pub from_col: usize,
@@ -390,6 +399,10 @@ pub struct App {
     pub(super) ext_dir_input: String,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) ext_branch_input: String,
+    /// Drag state for axis order list in the Views panel.
+    pub(super) axis_drag_name: Option<String>,
+    pub(super) axis_drag_insert: usize,
+    pub(super) axis_row_tops: Vec<f32>,
     pub(super) right_panel_width: f32,
     pub(super) desc_search_open: bool,
     pub(super) desc_search: String,
@@ -425,9 +438,14 @@ pub struct App {
     /// Map from source UUID → index in crate::plugins::all(), for plugin decoration lookups.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) timeline_cache_src_plugin_idx: HashMap<Uuid, usize>,
-    /// View plugins (star, etc.) — initialised once at startup.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// View plugins (star, price axis, etc.) — initialised once at startup.
     pub(super) view_plugins: Vec<Box<dyn crate::plugin::ViewPlugin>>,
+    /// Shared pending state for thumbnail fetches (accessible from fetch threads).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) thumbnail_pending: std::sync::Arc<std::sync::Mutex<HashMap<String, ThumbnailPending>>>,
+    /// Loaded egui texture handles — main thread only (TextureHandle is not Send).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) thumbnail_handles: HashMap<String, egui::TextureHandle>,
 
     // Navbar cache — same invalidation, avoids per-frame sort + regex on descriptions
     pub(super) navbar_cache_version: u64,
@@ -453,6 +471,12 @@ pub struct App {
     pub(super) pending_open_project: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) pending_bg_import: Option<std::sync::mpsc::Receiver<()>>,
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) show_open_dialog: bool,
+    /// Path picked via Browse but not yet opened (waiting for same/new window choice).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) open_dialog_browse_result: Option<PathBuf>,
 }
 
 // Free function so canvas.rs can call with explicit field refs (avoids &mut self conflict
@@ -598,6 +622,9 @@ impl App {
             ext_dir_input: String::new(),
             #[cfg(not(target_arch = "wasm32"))]
             ext_branch_input: String::new(),
+            axis_drag_name: None,
+            axis_drag_insert: 0,
+            axis_row_tops: Vec::new(),
             right_panel_width: 320.0,
             desc_search_open: false,
             desc_search: String::new(),
@@ -629,8 +656,11 @@ impl App {
             timeline_last_origin_x: 0.0,
             #[cfg(not(target_arch = "wasm32"))]
             timeline_cache_src_plugin_idx: HashMap::new(),
-            #[cfg(not(target_arch = "wasm32"))]
             view_plugins: crate::plugins::all_view_plugins(),
+            #[cfg(not(target_arch = "wasm32"))]
+            thumbnail_pending: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
+            #[cfg(not(target_arch = "wasm32"))]
+            thumbnail_handles: HashMap::new(),
             navbar_cache_version: u64::MAX,
             navbar_cache_filter: FilterState::show_all(),
             navbar_cache_events: Vec::new(),
@@ -649,6 +679,10 @@ impl App {
             pending_open_project: None,
             #[cfg(not(target_arch = "wasm32"))]
             pending_bg_import: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            show_open_dialog: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            open_dialog_browse_result: None,
         }
     }
 
@@ -677,6 +711,7 @@ impl App {
         app.proxy_list_draft = crate::proxy::get_list_sources();
         app.profiler = Profiler::new(profiler_path);
         app.reload();
+        save_last_project(&app.project_path);
 
         // Restart workers that were active when the app last closed
         if app.app_settings.restart_workers_on_startup {
@@ -722,7 +757,8 @@ impl App {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         Self::configure_fonts(&cc.egui_ctx);
-        let mut app = Self::open(default_project_path());
+        let cli_path = std::env::args().nth(1).map(PathBuf::from).filter(|p| p.is_dir());
+        let mut app = Self::open(cli_path.unwrap_or_else(default_project_path));
         if std::env::var("TIMELINE_TEST_PANEL").is_ok() {
             app.show_test_panel = true;
             let first = std::env::var("TIMELINE_TEST_SCENARIOS")
@@ -761,6 +797,13 @@ impl App {
                 self.reload();
             }
             Err(e) => eprintln!("Failed to open project: {e}"),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn open_in_new_window(path: &Path) {
+        if let Ok(exe) = std::env::current_exe() {
+            std::process::Command::new(exe).arg(path).spawn().ok();
         }
     }
 
@@ -1548,14 +1591,7 @@ impl eframe::App for App {
         // Poll worker status updates and drain import queue every frame
         #[cfg(not(target_arch = "wasm32"))]
         {
-            if let Some(rx) = &self.pending_open_project {
-                if let Ok(maybe_path) = rx.try_recv() {
-                    self.pending_open_project = None;
-                    if let Some(path) = maybe_path {
-                        self.open_project(path);
-                    }
-                }
-            }
+            // pending_open_project is now drained inside open_project_dialog()
             if let Some(rx) = &self.pending_bg_import {
                 if rx.try_recv().is_ok() {
                     self.pending_bg_import = None;
@@ -1824,6 +1860,42 @@ pub(super) fn save_last_project(path: &Path) {
             std::fs::create_dir_all(parent).ok();
         }
         std::fs::write(&f, path.to_string_lossy().as_bytes()).ok();
+    }
+    add_to_recent_projects(path);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn recent_projects_file() -> Option<PathBuf> {
+    std::env::var("HOME")
+        .ok()
+        .map(|h| PathBuf::from(h).join(".config").join("timeline").join("recent_projects.json"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn load_recent_projects() -> Vec<PathBuf> {
+    recent_projects_file()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(PathBuf::from)
+        .filter(|p| p.exists())
+        .take(5)
+        .collect()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn add_to_recent_projects(path: &Path) {
+    let mut list = recent_projects_file()
+        .and_then(|f| std::fs::read_to_string(&f).ok())
+        .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+        .unwrap_or_default();
+    let key = path.to_string_lossy().into_owned();
+    list.retain(|p| p != &key);
+    list.insert(0, key);
+    list.truncate(5);
+    if let Some(f) = recent_projects_file() {
+        std::fs::write(&f, serde_json::to_string(&list).unwrap_or_default()).ok();
     }
 }
 
