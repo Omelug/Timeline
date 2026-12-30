@@ -1,5 +1,10 @@
 Done (2026-12-22 code audit)
 
+- Aukro Phones plugin: plugins/aukro_phones/ — hourly incremental scan
+  (createdAt:DESC cursor), daily full rescan with price updates, 7 tags per
+  listing, standalone scheduler binary (aukro-scheduler --daemon), importer
+  refactored to src/app/importer.rs::apply_import (shared with scheduler)
+
 - sort: ignore dangling before/after UUIDs not present in events; test added
 - model/filter/picker/sources_panel: TagDoc::full_name_with uses id map once
   instead of O(T^2) linear lookups; unknown tag ids ignored; tests added

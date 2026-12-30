@@ -20,15 +20,18 @@ impl App {
                     ui.strong(format!("📁 {proj_name}"));
                 }
                 #[cfg(not(target_arch = "wasm32"))]
-                if ui.button("Open Project…").clicked() {
+                if ui.button("Open Project…").clicked() && self.pending_open_project.is_none() {
                     let start = self.project_path.parent()
                         .map(PathBuf::from)
                         .unwrap_or_else(picker_start_dir);
-                    if let Some(path) = rfd::FileDialog::new()
-                        .set_directory(start).pick_folder()
-                    {
-                        self.open_project(path);
-                    }
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let ctx = ctx.clone();
+                    std::thread::spawn(move || {
+                        let result = rfd::FileDialog::new().set_directory(start).pick_folder();
+                        tx.send(result).ok();
+                        ctx.request_repaint();
+                    });
+                    self.pending_open_project = Some(rx);
                 }
                 ui.separator();
                 #[allow(unused_mut)]

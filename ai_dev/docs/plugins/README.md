@@ -5,6 +5,7 @@ Built-in plugin details are split into individual pages:
 - [TXT source](txt-source.md) — plain-text file importer
 - [YouTube comments](yt-comments.md) — video comments via YouTube Data API v3
 - [GSMArena](gsmarena-api.md) — phone catalog scraper, local cache, spec→tag rules
+- [Aukro Phones](aukro-phones.md) — aukro.cz phone auction listings, hourly sync, standalone scheduler
 
 ## SourcePlugin API (`src/plugins/plugin.rs`)
 

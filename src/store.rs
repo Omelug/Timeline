@@ -24,6 +24,16 @@ pub trait Store {
     fn save_conn_type(&self, doc: &ConnectionTypeDoc);
     fn save_saved_view(&self, doc: &SavedViewDoc);
 
+    /// Batch upsert. Default is a loop; backends may override for O(N) performance.
+    fn save_events_batch(&self, items: &[EventDoc]) {
+        for item in items { self.save_event(item); }
+    }
+
+    /// Returns a cloned DB handle for spawning background import threads.
+    /// Only BonsaiStore returns Some; MemoryStore returns None.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn clone_bonsai_db(&self) -> Option<bonsaidb::local::Database> { None }
+
     fn delete_event(&self, id: Uuid);
     fn delete_connection(&self, id: Uuid);
     fn delete_tag(&self, id: Uuid);
@@ -143,12 +153,16 @@ mod native {
 
     /// BonsaiDB-backed store for the desktop build.
     pub struct BonsaiStore {
-        db: Database,
+        pub(crate) db: Database,
     }
 
     impl BonsaiStore {
         pub fn new(db: Database) -> Self {
             Self { db }
+        }
+
+        pub fn clone_db(&self) -> Database {
+            self.db.clone()
         }
     }
 
@@ -188,6 +202,8 @@ mod native {
     }
 
     impl Store for BonsaiStore {
+        fn clone_bonsai_db(&self) -> Option<Database> { Some(self.db.clone()) }
+
         fn load_events(&self) -> Vec<EventDoc> {
             EventDoc::all(&self.db)
                 .query()
@@ -211,6 +227,28 @@ mod native {
                 }
             }
             item.clone().push_into(&self.db).ok();
+        }
+
+        fn save_events_batch(&self, items: &[EventDoc]) {
+            if items.is_empty() { return; }
+            let existing: std::collections::HashMap<Uuid, _> = EventDoc::all(&self.db)
+                .query()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|d| (d.contents.info.id, d))
+                .collect();
+            let mut to_insert = Vec::new();
+            for item in items {
+                if let Some(mut doc) = existing.get(&item.info.id).cloned() {
+                    doc.contents = item.clone();
+                    doc.update(&self.db).ok();
+                } else {
+                    to_insert.push(item.clone());
+                }
+            }
+            if !to_insert.is_empty() {
+                EventDoc::push_all(to_insert, &self.db).ok();
+            }
         }
 
         fn delete_event(&self, id: Uuid) {

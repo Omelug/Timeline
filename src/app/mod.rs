@@ -25,6 +25,7 @@ use crate::{
 mod canvas;
 mod connections;
 mod graph_layout;
+pub mod importer;
 mod navbar;
 mod picker;
 #[cfg(not(target_arch = "wasm32"))]
@@ -404,6 +405,11 @@ pub struct App {
     pub(super) tags_view_cache_tree_rows: Vec<tags::TagTreeRow>,
     pub(super) tags_view_cache_list_ids: Vec<Uuid>,
     pub(super) tags_view_cache_ordered_ids: Vec<Uuid>,
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) pending_open_project: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) pending_bg_import: Option<std::sync::mpsc::Receiver<()>>,
 }
 
 // Free function so canvas.rs can call with explicit field refs (avoids &mut self conflict
@@ -580,6 +586,10 @@ impl App {
             tags_view_cache_tree_rows: Vec::new(),
             tags_view_cache_list_ids: Vec::new(),
             tags_view_cache_ordered_ids: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            pending_open_project: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            pending_bg_import: None,
         }
     }
 
@@ -1138,93 +1148,14 @@ impl App {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn save_import_connection(
-        &mut self,
-        ci: &crate::plugin::ConnectionImport,
-        type_id: Uuid,
-        name_to_uuid: &HashMap<String, Uuid>,
-    ) {
-        let mut conn = ConnectionDoc::new(ci.name.clone(), type_id);
-        self.insert_import_tags(&mut conn.info.tags, &ci.tags);
-        for ev_name in &ci.event_names {
-            if let Some(&uid) = name_to_uuid.get(ev_name) {
-                conn.events.insert(uid);
-            }
-        }
-        self.store.save_connection(&conn);
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn import_from_plugin(
         &mut self,
         data: ImportData,
         plugin_id: Option<&str>,
     ) -> (usize, usize) {
-        let source_id = self.ensure_source(&data.source_name, &data.source_id);
-
-        let now = chrono::Utc::now();
-        let plugin_tag =
-            plugin_id.map(|pid| self.find_or_create_tag_unordered(&format!("plugin::{pid}")));
-
-        let updated_source = self
-            .sources
-            .iter_mut()
-            .find(|s| s.id == source_id)
-            .map(|doc| {
-                doc.last_synced = Some(now);
-                if let Some(tid) = plugin_tag {
-                    if tid != Uuid::nil() {
-                        doc.tags.insert(tid);
-                    }
-                }
-                doc.clone()
-            });
-        if let Some(doc) = updated_source {
-            self.store.save_source(&doc);
-        }
-
-        // Use in-memory events for existence check (O(1) per event, no full scan).
-        let existing_ids: HashMap<String, Uuid> = self
-            .events
-            .iter()
-            .filter(|e| e.sources.contains(&source_id))
-            .map(|e| (e.info.name.clone(), e.info.id))
-            .collect();
-
-        let mut name_to_uuid: HashMap<String, Uuid> = HashMap::new();
-        let mut events_added = 0;
-        for ev_import in data.events {
-            let mut tags_set = HashSet::new();
-            self.insert_import_tags(&mut tags_set, &ev_import.tags);
-            if let Some(&uid) = existing_ids.get(&ev_import.name) {
-                name_to_uuid.insert(ev_import.name, uid);
-                if let Some(mut ev) = self.events.iter().find(|e| e.info.id == uid).cloned() {
-                    ev.time = ev_import.time;
-                    ev.info.description = ev_import.description;
-                    ev.info.tags = tags_set;
-                    self.store.save_event(&ev);
-                }
-            } else {
-                let mut ev = EventDoc::new(ev_import.name.clone(), source_id);
-                ev.time = ev_import.time;
-                ev.info.description = ev_import.description;
-                ev.info.tags = tags_set;
-                name_to_uuid.insert(ev_import.name, ev.info.id);
-                self.store.save_event(&ev);
-                events_added += 1;
-            }
-        }
-
-        let mut connections_added = 0;
-        if let Some(ct) = self.conn_types.first().cloned() {
-            for ci in &data.connections {
-                self.save_import_connection(ci, ct.id, &name_to_uuid);
-                connections_added += 1;
-            }
-        }
-
+        let result = importer::apply_import(self.store.as_ref(), data, plugin_id);
         self.reload();
-        (events_added, connections_added)
+        result
     }
 
     // Multi-source import (e.g. YouTube: one ImportData per author).
@@ -1504,6 +1435,20 @@ impl eframe::App for App {
         // Poll worker status updates and drain import queue every frame
         #[cfg(not(target_arch = "wasm32"))]
         {
+            if let Some(rx) = &self.pending_open_project {
+                if let Ok(maybe_path) = rx.try_recv() {
+                    self.pending_open_project = None;
+                    if let Some(path) = maybe_path {
+                        self.open_project(path);
+                    }
+                }
+            }
+            if let Some(rx) = &self.pending_bg_import {
+                if rx.try_recv().is_ok() {
+                    self.pending_bg_import = None;
+                    self.reload();
+                }
+            }
             self.workers.poll();
             crate::proxy::save_if_dirty(&self.project_path);
             crate::proxy::check_auto_fetch(&self.project_path);
@@ -1511,12 +1456,26 @@ impl eframe::App for App {
                 let mut q = self.import_queue.lock().unwrap();
                 q.drain(..).collect()
             };
-            let had_imports = !pending.is_empty();
-            for (plugin_id, data) in pending {
-                self.import_from_plugin(data, Some(&plugin_id));
-            }
-            if had_imports {
-                self.reload();
+            if !pending.is_empty() && self.pending_bg_import.is_none() {
+                if let Some(db) = self.store.clone_bonsai_db() {
+                    use crate::store::BonsaiStore;
+                    let (tx, rx) = std::sync::mpsc::channel::<()>();
+                    let egui_ctx = ctx.clone();
+                    std::thread::spawn(move || {
+                        let store = BonsaiStore::new(db);
+                        for (plugin_id, data) in pending {
+                            crate::app::importer::apply_import(&store, data, Some(&plugin_id));
+                        }
+                        tx.send(()).ok();
+                        egui_ctx.request_repaint();
+                    });
+                    self.pending_bg_import = Some(rx);
+                } else {
+                    for (plugin_id, data) in pending {
+                        self.import_from_plugin(data, Some(&plugin_id));
+                    }
+                    self.reload();
+                }
             }
             // Repaint while workers are active: 200ms for running, 2s for paused
             let active = self.workers.active_infos();

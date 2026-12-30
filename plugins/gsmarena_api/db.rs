@@ -88,7 +88,8 @@ impl PluginDb {
     }
 
     pub fn open(project_path: &Path) -> Result<Self, String> {
-        let url = format!("sqlite:{}", project_path.join("gsmarena.db").display());
+        // ?mode=rwc: create file if missing (sqlx default is create_if_missing=false)
+        let url = format!("sqlite:{}?mode=rwc", project_path.join("gsmarena.db").display());
         Self::open_url(&url, true)
     }
 

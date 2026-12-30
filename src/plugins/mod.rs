@@ -9,12 +9,15 @@ pub mod txt_source;
 pub mod yt_comments;
 #[path = "../../plugins/gsmarena_api/mod.rs"]
 pub mod gsmarena_api;
+#[path = "../../plugins/aukro_phones/mod.rs"]
+pub mod aukro_phones;
 
 use crate::plugin::SourcePlugin;
 
 pub fn all() -> Vec<Box<dyn SourcePlugin>> {
     vec![
         Box::new(gsmarena_api::GsmarenaPlugin),
+        Box::new(aukro_phones::AurkoPhonesPlugin),
         Box::new(txt_source::TxtPlugin),
         Box::new(yt_comments::YtCommentsPlugin),
     ]
