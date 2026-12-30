@@ -178,8 +178,18 @@ fn import_multi_reimport_updates_existing_events_and_connections() {
         .unwrap();
     assert_eq!(video_a.time, Some(t2));
     assert_eq!(video_a.info.description, "new");
-    assert!(video_a.info.tags.contains(&tag_id(&app, "yt::new").unwrap()));
-    assert!(!video_a.info.tags.contains(&tag_id(&app, "yt::old").unwrap()));
+    assert!(
+        video_a
+            .info
+            .tags
+            .contains(&tag_id(&app, "yt::new").unwrap())
+    );
+    assert!(
+        !video_a
+            .info
+            .tags
+            .contains(&tag_id(&app, "yt::old").unwrap())
+    );
 
     let conn = &app.connections()[0];
     assert_eq!(conn.info.id, conn_id);

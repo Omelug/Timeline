@@ -175,7 +175,10 @@ mod tests {
 
         let should_miss = ["A::D", "^X$", "Z::B", "B::A"];
         for q in &should_miss {
-            assert!(!event_visible(&e, &m, &tf(q)), "expected no match for {q:?}");
+            assert!(
+                !event_visible(&e, &m, &tf(q)),
+                "expected no match for {q:?}"
+            );
         }
     }
 
@@ -308,7 +311,11 @@ mod tests {
     #[test]
     fn connection_hidden_when_show_connections_false() {
         let c = conn("link", HashSet::new());
-        let f = FilterState { show_connections: false, show_events: true, ..Default::default() };
+        let f = FilterState {
+            show_connections: false,
+            show_events: true,
+            ..Default::default()
+        };
         assert!(!connection_visible(&c, &empty_map(), &f));
     }
 
@@ -326,21 +333,39 @@ mod tests {
         let (_, b, _, tags) = abc();
         let m = bmap(&tags);
         let c = conn("x", HashSet::from([b]));
-        assert!(connection_visible(&c, &m, &FilterState {
-            tag_query: "A::B".to_string(), show_connections: true, show_events: true,
-            ..Default::default()
-        }));
-        assert!(!connection_visible(&c, &m, &FilterState {
-            tag_query: "A::C".to_string(), show_connections: true, show_events: true,
-            ..Default::default()
-        }));
+        assert!(connection_visible(
+            &c,
+            &m,
+            &FilterState {
+                tag_query: "A::B".to_string(),
+                show_connections: true,
+                show_events: true,
+                ..Default::default()
+            }
+        ));
+        assert!(!connection_visible(
+            &c,
+            &m,
+            &FilterState {
+                tag_query: "A::C".to_string(),
+                show_connections: true,
+                show_events: true,
+                ..Default::default()
+            }
+        ));
     }
 
     #[test]
     fn connection_empty_query_always_visible() {
         let c = conn("anything", HashSet::new());
-        assert!(connection_visible(&c, &empty_map(), &FilterState {
-            show_connections: true, show_events: true, ..Default::default()
-        }));
+        assert!(connection_visible(
+            &c,
+            &empty_map(),
+            &FilterState {
+                show_connections: true,
+                show_events: true,
+                ..Default::default()
+            }
+        ));
     }
 }

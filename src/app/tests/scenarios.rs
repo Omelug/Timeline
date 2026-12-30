@@ -43,11 +43,17 @@ fn assert_tag_exists(app: &App, path: &str) -> Result<(), String> {
 static CREATE_EVENT_STEPS: &[Step] = &[
     Step {
         label: "Clear all data",
-        run: |app| { app.clear_test_data(); Ok(()) },
+        run: |app| {
+            app.clear_test_data();
+            Ok(())
+        },
     },
     Step {
         label: "Create event 'Alpha'",
-        run: |app| { app.create_event("Alpha".into(), String::new(), None); Ok(()) },
+        run: |app| {
+            app.create_event("Alpha".into(), String::new(), None);
+            Ok(())
+        },
     },
     Step {
         label: "Assert event 'Alpha' exists",
@@ -64,7 +70,10 @@ fn timestamp(secs: i64) -> Option<chrono::DateTime<chrono::Utc>> {
 static EVENTS_AND_CONNECTION_STEPS: &[Step] = &[
     Step {
         label: "Clear all data",
-        run: |app| { app.clear_test_data(); Ok(()) },
+        run: |app| {
+            app.clear_test_data();
+            Ok(())
+        },
     },
     Step {
         label: "Create event 'Start'",
@@ -96,8 +105,16 @@ static EVENTS_AND_CONNECTION_STEPS: &[Step] = &[
     Step {
         label: "Assert 'Arc' has 2 events",
         run: |app| {
-            let c = app.connections.iter().find(|c| c.info.name == "Arc").ok_or("no Arc")?;
-            if c.events.len() == 2 { Ok(()) } else { Err(format!("expected 2 events, got {}", c.events.len())) }
+            let c = app
+                .connections
+                .iter()
+                .find(|c| c.info.name == "Arc")
+                .ok_or("no Arc")?;
+            if c.events.len() == 2 {
+                Ok(())
+            } else {
+                Err(format!("expected 2 events, got {}", c.events.len()))
+            }
         },
     },
     Step {
@@ -109,7 +126,9 @@ static EVENTS_AND_CONNECTION_STEPS: &[Step] = &[
             if events == 2 && conns == 1 {
                 Ok(())
             } else {
-                Err(format!("timeline cache has {events} events, {conns} connections"))
+                Err(format!(
+                    "timeline cache has {events} events, {conns} connections"
+                ))
             }
         },
     },
@@ -120,11 +139,17 @@ static EVENTS_AND_CONNECTION_STEPS: &[Step] = &[
 static TAG_CREATION_STEPS: &[Step] = &[
     Step {
         label: "Clear all data",
-        run: |app| { app.clear_test_data(); Ok(()) },
+        run: |app| {
+            app.clear_test_data();
+            Ok(())
+        },
     },
     Step {
         label: "Create tag 'colors::red'",
-        run: |app| { app.find_or_create_tag("colors::red"); Ok(()) },
+        run: |app| {
+            app.find_or_create_tag("colors::red");
+            Ok(())
+        },
     },
     Step {
         label: "Assert tag 'red' exists",
@@ -139,15 +164,25 @@ static TAG_CREATION_STEPS: &[Step] = &[
         run: |app| {
             let tid = app.find_or_create_tag("colors::blue");
             let id = app.create_event("Tagged".into(), String::new(), None);
-            app.update_event(id, |ev| { ev.info.tags.insert(tid); });
+            app.update_event(id, |ev| {
+                ev.info.tags.insert(tid);
+            });
             Ok(())
         },
     },
     Step {
         label: "Assert event 'Tagged' has a tag",
         run: |app| {
-            let e = app.events.iter().find(|e| e.info.name == "Tagged").ok_or("no Tagged event")?;
-            if e.info.tags.is_empty() { Err("no tags on event".into()) } else { Ok(()) }
+            let e = app
+                .events
+                .iter()
+                .find(|e| e.info.name == "Tagged")
+                .ok_or("no Tagged event")?;
+            if e.info.tags.is_empty() {
+                Err("no tags on event".into())
+            } else {
+                Ok(())
+            }
         },
     },
 ];
@@ -155,7 +190,16 @@ static TAG_CREATION_STEPS: &[Step] = &[
 // ── Registry ──────────────────────────────────────────────────────────────────
 
 pub const ALL: &[Scenario] = &[
-    Scenario { name: "Create event", steps: CREATE_EVENT_STEPS },
-    Scenario { name: "Events + connection", steps: EVENTS_AND_CONNECTION_STEPS },
-    Scenario { name: "Tag creation", steps: TAG_CREATION_STEPS },
+    Scenario {
+        name: "Create event",
+        steps: CREATE_EVENT_STEPS,
+    },
+    Scenario {
+        name: "Events + connection",
+        steps: EVENTS_AND_CONNECTION_STEPS,
+    },
+    Scenario {
+        name: "Tag creation",
+        steps: TAG_CREATION_STEPS,
+    },
 ];

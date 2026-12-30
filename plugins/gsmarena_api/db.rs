@@ -1,8 +1,8 @@
-use sqlx::{AnyPool, Row};
-use sqlx::any::AnyPoolOptions;
-use std::path::Path;
-use std::collections::HashMap;
 use chrono::{DateTime, Utc};
+use sqlx::any::AnyPoolOptions;
+use sqlx::{AnyPool, Row};
+use std::collections::HashMap;
+use std::path::Path;
 
 pub struct PluginDb {
     pool: AnyPool,
@@ -74,16 +74,17 @@ impl PluginDb {
         }
         // Migration for existing DBs: add variants_json column if missing (error = already exists, ignore)
         let _ = sqlx::query("ALTER TABLE phone_details ADD COLUMN variants_json TEXT")
-            .execute(pool).await;
+            .execute(pool)
+            .await;
         Ok(())
     }
 
     fn open_url(url: &str, with_ddl: bool) -> Result<Self, String> {
         sqlx::any::install_default_drivers();
         let rt = Self::make_rt()?;
-        let pool = rt.block_on(
-            AnyPoolOptions::new().max_connections(5).connect(url)
-        ).map_err(|e| e.to_string())?;
+        let pool = rt
+            .block_on(AnyPoolOptions::new().max_connections(5).connect(url))
+            .map_err(|e| e.to_string())?;
         if with_ddl {
             rt.block_on(Self::run_ddl(&pool, url.starts_with("sqlite:")))
                 .map_err(|e| e.to_string())?;
@@ -93,19 +94,27 @@ impl PluginDb {
 
     pub fn open(project_path: &Path) -> Result<Self, String> {
         // ?mode=rwc: create file if missing (sqlx default is create_if_missing=false)
-        let url = format!("sqlite:{}?mode=rwc", project_path.join("gsmarena.db").display());
+        let url = format!(
+            "sqlite:{}?mode=rwc",
+            project_path.join("gsmarena.db").display()
+        );
         Self::open_url(&url, true)
     }
 
     pub fn open_ro(project_path: &Path) -> Result<Self, String> {
         let path = project_path.join("gsmarena.db");
-        if !path.exists() { return Err("gsmarena.db not found".into()); }
+        if !path.exists() {
+            return Err("gsmarena.db not found".into());
+        }
         sqlx::any::install_default_drivers();
         let rt = Self::make_rt()?;
-        let pool = rt.block_on(
-            AnyPoolOptions::new().max_connections(1)
-                .connect(&format!("sqlite:{}", path.display()))
-        ).map_err(|e| e.to_string())?;
+        let pool = rt
+            .block_on(
+                AnyPoolOptions::new()
+                    .max_connections(1)
+                    .connect(&format!("sqlite:{}", path.display())),
+            )
+            .map_err(|e| e.to_string())?;
         Ok(Self { pool, rt })
     }
 
@@ -114,10 +123,15 @@ impl PluginDb {
         // max_connections(1): in-memory SQLite is per-connection, one pool connection = one DB
         sqlx::any::install_default_drivers();
         let rt = Self::make_rt()?;
-        let pool = rt.block_on(
-            AnyPoolOptions::new().max_connections(1).connect("sqlite::memory:")
-        ).map_err(|e| e.to_string())?;
-        rt.block_on(Self::run_ddl(&pool, true)).map_err(|e| e.to_string())?;
+        let pool = rt
+            .block_on(
+                AnyPoolOptions::new()
+                    .max_connections(1)
+                    .connect("sqlite::memory:"),
+            )
+            .map_err(|e| e.to_string())?;
+        rt.block_on(Self::run_ddl(&pool, true))
+            .map_err(|e| e.to_string())?;
         Ok(Self { pool, rt })
     }
 
@@ -127,7 +141,8 @@ impl PluginDb {
         self.rt.block_on(async {
             sqlx::query("SELECT value FROM settings WHERE key = ?")
                 .bind(key)
-                .fetch_optional(&self.pool).await
+                .fetch_optional(&self.pool)
+                .await
                 .ok()
                 .flatten()
                 .map(|r| r.get::<String, _>(0))
@@ -138,8 +153,13 @@ impl PluginDb {
         self.rt.block_on(async {
             sqlx::query(
                 "INSERT INTO settings (key, value) VALUES (?, ?)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-            ).bind(key).bind(value).execute(&self.pool).await.map(|_| ())
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            )
+            .bind(key)
+            .bind(value)
+            .execute(&self.pool)
+            .await
+            .map(|_| ())
         })
     }
 
@@ -148,29 +168,42 @@ impl PluginDb {
     pub fn get_brands(&self) -> Result<Vec<Brand>, sqlx::Error> {
         self.rt.block_on(async {
             let rows = sqlx::query(
-                "SELECT id, name, slug, fetched_at, updated_at FROM brands ORDER BY name"
-            ).fetch_all(&self.pool).await?;
-            Ok(rows.into_iter().map(|r| Brand {
-                id: r.get(0), name: r.get(1), slug: r.get(2),
-                fetched_at: ts(r.get::<i64, _>(3)),
-                updated_at: ts(r.get::<i64, _>(4)),
-            }).collect())
+                "SELECT id, name, slug, fetched_at, updated_at FROM brands ORDER BY name",
+            )
+            .fetch_all(&self.pool)
+            .await?;
+            Ok(rows
+                .into_iter()
+                .map(|r| Brand {
+                    id: r.get(0),
+                    name: r.get(1),
+                    slug: r.get(2),
+                    fetched_at: ts(r.get::<i64, _>(3)),
+                    updated_at: ts(r.get::<i64, _>(4)),
+                })
+                .collect())
         })
     }
 
     /// Returns (brand_id, phone_count, detail_count) for all brands in one round-trip.
     pub fn get_brand_counts(&self) -> Result<HashMap<String, (usize, usize)>, sqlx::Error> {
         self.rt.block_on(async {
-            let phones = sqlx::query(
-                "SELECT brand_id, COUNT(*) FROM phones GROUP BY brand_id"
-            ).fetch_all(&self.pool).await?;
+            let phones = sqlx::query("SELECT brand_id, COUNT(*) FROM phones GROUP BY brand_id")
+                .fetch_all(&self.pool)
+                .await?;
             let details = sqlx::query(
                 "SELECT p.brand_id, COUNT(*) FROM phone_details pd
-                 JOIN phones p ON pd.phone_id = p.id GROUP BY p.brand_id"
-            ).fetch_all(&self.pool).await?;
+                 JOIN phones p ON pd.phone_id = p.id GROUP BY p.brand_id",
+            )
+            .fetch_all(&self.pool)
+            .await?;
             let mut map: HashMap<String, (usize, usize)> = HashMap::new();
-            for r in phones  { *map.entry(r.get::<String, _>(0)).or_default() = (r.get::<i64, _>(1) as usize, 0); }
-            for r in details { map.entry(r.get::<String, _>(0)).or_default().1 = r.get::<i64, _>(1) as usize; }
+            for r in phones {
+                *map.entry(r.get::<String, _>(0)).or_default() = (r.get::<i64, _>(1) as usize, 0);
+            }
+            for r in details {
+                map.entry(r.get::<String, _>(0)).or_default().1 = r.get::<i64, _>(1) as usize;
+            }
             Ok(map)
         })
     }
@@ -181,17 +214,25 @@ impl PluginDb {
             sqlx::query(
                 "INSERT INTO brands (id, name, slug, fetched_at, updated_at) VALUES (?, ?, ?, ?, ?)
                  ON CONFLICT(id) DO UPDATE SET
-                   name = excluded.name, slug = excluded.slug, updated_at = excluded.updated_at"
-            ).bind(&b.id).bind(&b.name).bind(&b.slug)
-             .bind(b.fetched_at.timestamp()).bind(now)
-             .execute(&self.pool).await.map(|_| ())
+                   name = excluded.name, slug = excluded.slug, updated_at = excluded.updated_at",
+            )
+            .bind(&b.id)
+            .bind(&b.name)
+            .bind(&b.slug)
+            .bind(b.fetched_at.timestamp())
+            .bind(now)
+            .execute(&self.pool)
+            .await
+            .map(|_| ())
         })
     }
 
     pub fn brands_fetched_at(&self) -> Option<DateTime<Utc>> {
         self.rt.block_on(async {
             sqlx::query("SELECT MIN(fetched_at) FROM brands")
-                .fetch_one(&self.pool).await.ok()
+                .fetch_one(&self.pool)
+                .await
+                .ok()
                 .and_then(|r| r.get::<Option<i64>, _>(0))
                 .map(ts)
         })
@@ -200,7 +241,8 @@ impl PluginDb {
     pub fn brand_count(&self) -> i64 {
         self.rt.block_on(async {
             sqlx::query("SELECT COUNT(*) FROM brands")
-                .fetch_one(&self.pool).await
+                .fetch_one(&self.pool)
+                .await
                 .map(|r| r.get::<i64, _>(0))
                 .unwrap_or(0)
         })
@@ -249,7 +291,9 @@ impl PluginDb {
         self.rt.block_on(async {
             sqlx::query("SELECT MIN(fetched_at) FROM phones WHERE brand_id = ?")
                 .bind(brand_id)
-                .fetch_one(&self.pool).await.ok()
+                .fetch_one(&self.pool)
+                .await
+                .ok()
                 .and_then(|r| r.get::<Option<i64>, _>(0))
                 .map(ts)
         })
@@ -259,7 +303,8 @@ impl PluginDb {
         self.rt.block_on(async {
             sqlx::query("SELECT COUNT(*) FROM phones WHERE brand_id = ?")
                 .bind(brand_id)
-                .fetch_one(&self.pool).await
+                .fetch_one(&self.pool)
+                .await
                 .map(|r| r.get::<i64, _>(0))
                 .unwrap_or(0)
         })
@@ -307,7 +352,9 @@ impl PluginDb {
         self.rt.block_on(async {
             sqlx::query("SELECT fetched_at FROM phone_details WHERE phone_id = ?")
                 .bind(phone_id)
-                .fetch_optional(&self.pool).await.ok()
+                .fetch_optional(&self.pool)
+                .await
+                .ok()
                 .flatten()
                 .map(|r| ts(r.get::<i64, _>(0)))
         })
@@ -317,19 +364,22 @@ impl PluginDb {
         self.rt.block_on(async {
             sqlx::query(
                 "SELECT COUNT(*) FROM phone_details pd
-                 JOIN phones p ON pd.phone_id = p.id WHERE p.brand_id = ?"
-            ).bind(brand_id)
-             .fetch_one(&self.pool).await
-             .map(|r| r.get::<i64, _>(0))
-             .unwrap_or(0)
+                 JOIN phones p ON pd.phone_id = p.id WHERE p.brand_id = ?",
+            )
+            .bind(brand_id)
+            .fetch_one(&self.pool)
+            .await
+            .map(|r| r.get::<i64, _>(0))
+            .unwrap_or(0)
         })
     }
 
     pub fn clear_empty_phone_details(&self) -> Result<usize, sqlx::Error> {
         self.rt.block_on(async {
-            let r = sqlx::query(
-                "DELETE FROM phone_details WHERE specs_json = '{}' OR specs_json = ''"
-            ).execute(&self.pool).await?;
+            let r =
+                sqlx::query("DELETE FROM phone_details WHERE specs_json = '{}' OR specs_json = ''")
+                    .execute(&self.pool)
+                    .await?;
             Ok(r.rows_affected() as usize)
         })
     }

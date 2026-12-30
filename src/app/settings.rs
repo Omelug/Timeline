@@ -2,10 +2,10 @@ use super::*;
 use crate::keybinds::key_to_str;
 
 const ACTIONS: &[(&str, &str)] = &[
-    ("undo",       "Undo"),
-    ("redo",       "Redo"),
-    ("save",       "Save / Create"),
-    ("delete",     "Delete"),
+    ("undo", "Undo"),
+    ("redo", "Redo"),
+    ("save", "Save / Create"),
+    ("delete", "Delete"),
     ("test_panel", "Test panel"),
 ];
 
@@ -17,9 +17,13 @@ impl App {
         if self.settings_capturing.is_some() {
             let captured = ctx.input(|i| {
                 i.events.iter().find_map(|e| match e {
-                    egui::Event::Key { key, pressed: true, modifiers, repeat: false, .. } => {
-                        Some((*key, *modifiers))
-                    }
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        repeat: false,
+                        ..
+                    } => Some((*key, *modifiers)),
                     _ => None,
                 })
             });
@@ -28,14 +32,13 @@ impl App {
                     self.settings_capturing = None;
                 } else if let Some(key_str) = key_to_str(key) {
                     let action = self.settings_capturing.take().unwrap();
-                    let new_bind = crate::keybinds::Keybind::new(
-                        key_str, mods.ctrl, mods.shift, mods.alt,
-                    );
+                    let new_bind =
+                        crate::keybinds::Keybind::new(key_str, mods.ctrl, mods.shift, mods.alt);
                     match action.as_str() {
-                        "undo"       => self.keybinds.undo       = new_bind,
-                        "redo"       => self.keybinds.redo       = new_bind,
-                        "save"       => self.keybinds.save       = new_bind,
-                        "delete"     => self.keybinds.delete     = new_bind,
+                        "undo" => self.keybinds.undo = new_bind,
+                        "redo" => self.keybinds.redo = new_bind,
+                        "save" => self.keybinds.save = new_bind,
+                        "delete" => self.keybinds.delete = new_bind,
                         "test_panel" => self.keybinds.test_panel = new_bind,
                         _ => {}
                     }
@@ -63,19 +66,23 @@ impl App {
 
                         for (action_key, label) in ACTIONS {
                             let current = match *action_key {
-                                "undo"       => self.keybinds.undo.display(),
-                                "redo"       => self.keybinds.redo.display(),
-                                "save"       => self.keybinds.save.display(),
-                                "delete"     => self.keybinds.delete.display(),
+                                "undo" => self.keybinds.undo.display(),
+                                "redo" => self.keybinds.redo.display(),
+                                "save" => self.keybinds.save.display(),
+                                "delete" => self.keybinds.delete.display(),
                                 "test_panel" => self.keybinds.test_panel.display(),
-                                _            => String::new(),
+                                _ => String::new(),
                             };
                             ui.label(*label);
 
-                            let is_capturing = self.settings_capturing.as_deref() == Some(action_key);
+                            let is_capturing =
+                                self.settings_capturing.as_deref() == Some(action_key);
                             if is_capturing {
-                                ui.label(egui::RichText::new("press a key…").italics()
-                                    .color(Color32::from_rgb(200, 180, 80)));
+                                ui.label(
+                                    egui::RichText::new("press a key…")
+                                        .italics()
+                                        .color(Color32::from_rgb(200, 180, 80)),
+                                );
                                 if ui.small_button("Cancel").clicked() {
                                     self.settings_capturing = None;
                                 }
@@ -101,11 +108,15 @@ impl App {
                     ui.separator();
                     ui.strong("Workers");
                     ui.add_space(4.0);
-                    let changed = ui.checkbox(
-                        &mut self.app_settings.restart_workers_on_startup,
-                        "Restart active workers on startup",
-                    ).changed();
-                    if changed { self.save_app_settings(); }
+                    let changed = ui
+                        .checkbox(
+                            &mut self.app_settings.restart_workers_on_startup,
+                            "Restart active workers on startup",
+                        )
+                        .changed();
+                    if changed {
+                        self.save_app_settings();
+                    }
                 }
             });
 

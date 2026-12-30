@@ -20,13 +20,18 @@ pub(super) fn picker_fill(no_match: bool) -> Color32 {
 }
 
 /// Sorted (oldest-first) `(id, name)` choices used by event pickers.
-pub(super) fn sorted_event_choices(events: &[EventDoc], exclude: Option<Uuid>) -> Vec<(Uuid, String)> {
+pub(super) fn sorted_event_choices(
+    events: &[EventDoc],
+    exclude: Option<Uuid>,
+) -> Vec<(Uuid, String)> {
     let mut evs: Vec<&EventDoc> = events
         .iter()
         .filter(|e| Some(e.info.id) != exclude)
         .collect();
     evs.sort_by_key(|e| (e.time.is_none(), e.time));
-    evs.iter().map(|e| (e.info.id, e.info.name.clone())).collect()
+    evs.iter()
+        .map(|e| (e.info.id, e.info.name.clone()))
+        .collect()
 }
 
 fn handle_cursor_keys(ui: &egui::Ui, cursor: &mut Option<usize>, n: usize) {
@@ -62,11 +67,16 @@ pub(super) fn pair_picker(
         .collect();
     let no_match = !q.is_empty() && avail.is_empty();
     let fill = picker_fill(no_match);
-    let te = egui::Frame::none().fill(fill).show(ui, |ui| {
-        ui.add(egui::TextEdit::singleline(search)
-            .hint_text(hint)
-            .desired_width(PICKER_WIDTH))
-    }).inner;
+    let te = egui::Frame::none()
+        .fill(fill)
+        .show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::singleline(search)
+                    .hint_text(hint)
+                    .desired_width(PICKER_WIDTH),
+            )
+        })
+        .inner;
     if te.changed() {
         *cursor = None;
     }
@@ -82,13 +92,16 @@ pub(super) fn pair_picker(
     }
     let cur = *cursor;
     let mut chosen = None;
-    ScrollArea::vertical().max_height(max_height).id_salt(id_salt).show(ui, |ui| {
-        for (i, (id, label)) in avail.iter().enumerate() {
-            if ui.selectable_label(cur == Some(i), *label).clicked() {
-                chosen = Some(*id);
+    ScrollArea::vertical()
+        .max_height(max_height)
+        .id_salt(id_salt)
+        .show(ui, |ui| {
+            for (i, (id, label)) in avail.iter().enumerate() {
+                if ui.selectable_label(cur == Some(i), *label).clicked() {
+                    chosen = Some(*id);
+                }
             }
-        }
-    });
+        });
     if chosen.is_some() {
         *cursor = None;
     }
@@ -110,7 +123,10 @@ pub(super) fn tag_editor(
     cursor: &mut Option<usize>,
     id_salt: &str,
 ) -> TagEditResult {
-    let mut result = TagEditResult { remove: None, add: None };
+    let mut result = TagEditResult {
+        remove: None,
+        add: None,
+    };
 
     let tag_by_id: HashMap<Uuid, &TagDoc> = all_tags.iter().map(|t| (t.id, t)).collect();
     let full_names: HashMap<Uuid, String> = all_tags
@@ -133,12 +149,16 @@ pub(super) fn tag_editor(
         });
     }
 
-    let (te, btn_clicked) = ui.horizontal(|ui| {
-        let te = ui.add(egui::TextEdit::singleline(input)
-            .hint_text("tag or a::b::c")
-            .desired_width(TAG_PICKER_WIDTH));
-        (te, ui.small_button("+").clicked())
-    }).inner;
+    let (te, btn_clicked) = ui
+        .horizontal(|ui| {
+            let te = ui.add(
+                egui::TextEdit::singleline(input)
+                    .hint_text("tag or a::b::c")
+                    .desired_width(TAG_PICKER_WIDTH),
+            );
+            (te, ui.small_button("+").clicked())
+        })
+        .inner;
     if te.changed() {
         *cursor = None;
     }
@@ -147,7 +167,12 @@ pub(super) fn tag_editor(
         let q = input.to_lowercase();
         all_tags
             .iter()
-            .filter(|t| !existing.contains(&t.id) && full_names.get(&t.id).is_some_and(|n| n.to_lowercase().contains(&q)))
+            .filter(|t| {
+                !existing.contains(&t.id)
+                    && full_names
+                        .get(&t.id)
+                        .is_some_and(|n| n.to_lowercase().contains(&q))
+            })
             .filter_map(|t| full_names.get(&t.id).cloned())
             .collect()
     } else {
@@ -176,7 +201,10 @@ pub(super) fn tag_editor(
             .id_salt(id_salt)
             .show(ui, |ui| {
                 for (i, fname) in suggestions.iter().enumerate() {
-                    if ui.selectable_label(cur == Some(i), fname.as_str()).clicked() {
+                    if ui
+                        .selectable_label(cur == Some(i), fname.as_str())
+                        .clicked()
+                    {
                         result.add = Some(fname.clone());
                         input.clear();
                         *cursor = None;

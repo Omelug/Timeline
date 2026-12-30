@@ -108,3 +108,15 @@ Project directory also stores `proxy.sqlite`, `gsmarena.db`, `keybinds.json`, `p
 ### Testing
 
 `cargo test` is headless; right-panel UI tests use `egui::Context` with synthetic `RawInput`, and scenarios live in `src/app/tests/scenarios.rs` with an in-app runner (`Ctrl+Shift+T`, `TIMELINE_TEST_PANEL=1`). GSMArena live network tests are `#[ignore]`. See [`docs/testing.md`](docs/testing.md).
+
+**Never guess external data structures.** When a plugin parses a JSON/HTML/CSV shape you don't have in front of you (API response field names, SSR page format, CSV columns…), do not assume field names or structure. Instead, write a probe test that fetches the real data and panics with a pretty-print of the structure — then mark it `#[ignore]` so it doesn't run in CI. Run it once, read the output, then write the real parser against facts.
+
+```rust
+#[test]
+#[ignore] // run manually: cargo test probe_foo -- --ignored --nocapture
+fn probe_foo_structure() {
+    let raw = fetch_live_data();
+    println!("{}", serde_json::to_string_pretty(&raw).unwrap());
+    panic!("done — check output above");
+}
+```

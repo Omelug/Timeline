@@ -1,8 +1,8 @@
+use super::db::Brand;
+use chrono::Utc;
 use scraper::{Html, Selector};
 use std::collections::HashMap;
 use std::sync::OnceLock;
-use super::db::Brand;
-use chrono::Utc;
 
 pub const BASE: &str = "https://www.gsmarena.com";
 const UA: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:125.0) Gecko/20100101 Firefox/125.0";
@@ -13,11 +13,15 @@ pub(crate) fn get_raw(url: &str, proxy: Option<&str>) -> Result<String, String> 
     if let Some(p) = proxy {
         // auto://ip:port — try socks5, socks4, http in parallel; cache winner
         if let Some(addr) = p.strip_prefix("auto://") {
-            return try_proxy_candidates(url, p, &[
-                format!("socks5://{addr}"),
-                format!("socks4://{addr}"),
-                format!("{}{addr}", concat!("http", "://")),
-            ]);
+            return try_proxy_candidates(
+                url,
+                p,
+                &[
+                    format!("socks5://{addr}"),
+                    format!("socks4://{addr}"),
+                    format!("{}{addr}", concat!("http", "://")),
+                ],
+            );
         }
         // https://ip:port — handled natively by reqwest in get_raw_with_proxy
         if p.starts_with("https://") {
@@ -26,25 +30,36 @@ pub(crate) fn get_raw(url: &str, proxy: Option<&str>) -> Result<String, String> 
         // http://ip:443 — likely SOCKS mislabeled; try socks5/socks4 first
         if let Some(addr) = p.strip_prefix(concat!("http", "://")) {
             if addr.ends_with(":443") {
-                return try_proxy_candidates(url, p, &[
-                    format!("socks5://{addr}"),
-                    format!("socks4://{addr}"),
-                    p.to_string(),
-                ]);
+                return try_proxy_candidates(
+                    url,
+                    p,
+                    &[
+                        format!("socks5://{addr}"),
+                        format!("socks4://{addr}"),
+                        p.to_string(),
+                    ],
+                );
             }
         }
     }
     get_raw_with_proxy(url, proxy)
 }
 
-fn try_proxy_candidates(url: &str, pool_key: &str, candidates: &[String]) -> Result<String, String> {
+fn try_proxy_candidates(
+    url: &str,
+    pool_key: &str,
+    candidates: &[String],
+) -> Result<String, String> {
     let (tx, rx) = std::sync::mpsc::channel();
     for candidate in candidates {
         let tx = tx.clone();
         let url = url.to_string();
         let candidate = candidate.clone();
         std::thread::spawn(move || {
-            let _ = tx.send((candidate.clone(), get_raw_with_proxy(&url, Some(&candidate))));
+            let _ = tx.send((
+                candidate.clone(),
+                get_raw_with_proxy(&url, Some(&candidate)),
+            ));
         });
     }
     drop(tx);
@@ -52,7 +67,10 @@ fn try_proxy_candidates(url: &str, pool_key: &str, candidates: &[String]) -> Res
     for (candidate, result) in rx {
         match result {
             Ok(html) => {
-                crate::proxy::pool().lock().unwrap().resolve_auto(pool_key, &candidate);
+                crate::proxy::pool()
+                    .lock()
+                    .unwrap()
+                    .resolve_auto(pool_key, &candidate);
                 return Ok(html);
             }
             Err(e) if matches!(e.as_str(), "RATELIMIT" | "CLOUDFLARE") => return Err(e),
@@ -77,7 +95,9 @@ fn get_raw_with_proxy(url: &str, proxy: Option<&str>) -> Result<String, String> 
         .timeout(t);
     if let Some(p) = proxy {
         match ureq::Proxy::new(p) {
-            Ok(px) => { builder = builder.proxy(px); }
+            Ok(px) => {
+                builder = builder.proxy(px);
+            }
             Err(e) => eprintln!("proxy parse error {p}: {e}"),
         }
     }
@@ -95,15 +115,24 @@ fn get_raw_with_proxy(url: &str, proxy: Option<&str>) -> Result<String, String> 
             if html.len() < 1000 && html.contains("Too Many Requests") {
                 return Err("RATELIMIT".into());
             }
-            if html.contains("Just a moment") || html.contains("_cf_chl_") || html.contains("cf-browser-verification") {
+            if html.contains("Just a moment")
+                || html.contains("_cf_chl_")
+                || html.contains("cf-browser-verification")
+            {
                 return Err("CLOUDFLARE".into());
             }
-            if html.len() < 4000 && (html.contains("Bad Request") || html.contains("403 Forbidden") || html.contains("Access Denied")) {
+            if html.len() < 4000
+                && (html.contains("Bad Request")
+                    || html.contains("403 Forbidden")
+                    || html.contains("Access Denied"))
+            {
                 return Err("CLOUDFLARE".into());
             }
             Ok(html)
         }
-        Err(ureq::Error::Status(code, _)) if code == 429 || code == 503 || code == 403 => Err("RATELIMIT".into()),
+        Err(ureq::Error::Status(code, _)) if code == 429 || code == 503 || code == 403 => {
+            Err("RATELIMIT".into())
+        }
         Err(ureq::Error::Status(code, _)) => Err(format!("HTTP {code}")),
         Err(e) => Err(e.to_string()),
     }
@@ -117,20 +146,34 @@ fn get_raw_reqwest(url: &str, proxy_url: &str) -> Result<String, String> {
         .user_agent(UA)
         .build()
         .map_err(|e| e.to_string())?;
-    let resp = client.get(url)
+    let resp = client
+        .get(url)
         .header("Accept", "text/html,application/xhtml+xml")
         .header("Accept-Language", "en-US,en;q=0.9")
         .send()
         .map_err(|e| e.to_string())?;
     let code = resp.status().as_u16();
-    if code == 429 || code == 503 || code == 403 { return Err("RATELIMIT".into()); }
-    if !resp.status().is_success() { return Err(format!("HTTP {code}")); }
+    if code == 429 || code == 503 || code == 403 {
+        return Err("RATELIMIT".into());
+    }
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {code}"));
+    }
     let html = resp.text().map_err(|e| e.to_string())?;
-    if html.len() < 1000 && html.contains("Too Many Requests") { return Err("RATELIMIT".into()); }
-    if html.contains("Just a moment") || html.contains("_cf_chl_") || html.contains("cf-browser-verification") {
+    if html.len() < 1000 && html.contains("Too Many Requests") {
+        return Err("RATELIMIT".into());
+    }
+    if html.contains("Just a moment")
+        || html.contains("_cf_chl_")
+        || html.contains("cf-browser-verification")
+    {
         return Err("CLOUDFLARE".into());
     }
-    if html.len() < 4000 && (html.contains("Bad Request") || html.contains("403 Forbidden") || html.contains("Access Denied")) {
+    if html.len() < 4000
+        && (html.contains("Bad Request")
+            || html.contains("403 Forbidden")
+            || html.contains("Access Denied"))
+    {
         return Err("CLOUDFLARE".into());
     }
     Ok(html)
@@ -145,12 +188,24 @@ pub fn parse_brands(html: &str) -> Result<Vec<Brand>, String> {
     let mut brands = Vec::new();
 
     for a in doc.select(&a_sel) {
-        let href = a.value().attr("href").unwrap_or("").trim_end_matches(".php");
-        let Some((slug, id)) = parse_brand_href(href) else { continue };
+        let href = a
+            .value()
+            .attr("href")
+            .unwrap_or("")
+            .trim_end_matches(".php");
+        let Some((slug, id)) = parse_brand_href(href) else {
+            continue;
+        };
         // Name is the first text node in the <a> (before <br>)
         let name = a.text().next().unwrap_or("").trim().to_string();
         let name = if name.is_empty() { slug.clone() } else { name };
-        brands.push(Brand { id: format!("{slug}-phones-{id}"), name, slug, fetched_at: now, updated_at: now });
+        brands.push(Brand {
+            id: format!("{slug}-phones-{id}"),
+            name,
+            slug,
+            fetched_at: now,
+            updated_at: now,
+        });
     }
 
     if brands.is_empty() {
@@ -163,7 +218,9 @@ fn parse_brand_href(href: &str) -> Option<(String, String)> {
     let i = href.rfind("-phones-")?;
     let slug = href[..i].to_string();
     let id = href[i + "-phones-".len()..].to_string();
-    if slug.is_empty() || id.is_empty() { return None; }
+    if slug.is_empty() || id.is_empty() {
+        return None;
+    }
     Some((slug, id))
 }
 
@@ -186,14 +243,27 @@ pub(crate) fn parse_phones_page(html: &str) -> Result<(Vec<PhoneEntry>, Option<S
 
     let mut phones = Vec::new();
     for a in doc.select(&item_sel) {
-        let href = a.value().attr("href").unwrap_or("").trim_end_matches(".php");
-        if href.is_empty() { continue; }
-        let name = a.select(&name_sel).next()
+        let href = a
+            .value()
+            .attr("href")
+            .unwrap_or("")
+            .trim_end_matches(".php");
+        if href.is_empty() {
+            continue;
+        }
+        let name = a
+            .select(&name_sel)
+            .next()
             .map(|n| n.text().collect::<String>().trim().to_string())
             .unwrap_or_default();
-        if name.is_empty() { continue; }
+        if name.is_empty() {
+            continue;
+        }
         let spans: Vec<_> = a.select(&span_sel).collect();
-        let date_text = spans.get(1).map(|s| s.text().collect::<String>()).unwrap_or_default();
+        let date_text = spans
+            .get(1)
+            .map(|s| s.text().collect::<String>())
+            .unwrap_or_default();
         let (year, month) = parse_announced_date(&date_text);
         phones.push(PhoneEntry {
             id: href.to_string(),
@@ -206,14 +276,20 @@ pub(crate) fn parse_phones_page(html: &str) -> Result<(Vec<PhoneEntry>, Option<S
 
     // GSMArena nav-pages: next button is <a class="prevnextbutton" title="Next page">.
     // Disabled (last page) is <a class="prevnextbuttondis"> — no href to follow.
-    let next_href = doc.select(&next_sel).next()
+    let next_href = doc
+        .select(&next_sel)
+        .next()
         .or_else(|| {
             for sel_str in &[
                 r#"a.prevnextbutton[title="Next page"]"#,
-                "a.nextpg", "a[rel=next]", "li.pages-next > a",
+                "a.nextpg",
+                "a[rel=next]",
+                "li.pages-next > a",
             ] {
                 if let Ok(s) = Selector::parse(sel_str) {
-                    if let Some(a) = doc.select(&s).next() { return Some(a); }
+                    if let Some(a) = doc.select(&s).next() {
+                        return Some(a);
+                    }
                 }
             }
             None
@@ -226,16 +302,40 @@ pub(crate) fn parse_phones_page(html: &str) -> Result<(Vec<PhoneEntry>, Option<S
 
 pub fn parse_announced_date(text: &str) -> (Option<i32>, Option<u32>) {
     const MONTHS: &[(&str, u32)] = &[
-        ("January",1),("February",2),("March",3),("April",4),
-        ("May",5),("June",6),("July",7),("August",8),
-        ("September",9),("October",10),("November",11),("December",12),
-        ("Jan",1),("Feb",2),("Mar",3),("Apr",4),
-        ("Jun",6),("Jul",7),("Aug",8),("Sep",9),("Oct",10),("Nov",11),("Dec",12),
+        ("January", 1),
+        ("February", 2),
+        ("March", 3),
+        ("April", 4),
+        ("May", 5),
+        ("June", 6),
+        ("July", 7),
+        ("August", 8),
+        ("September", 9),
+        ("October", 10),
+        ("November", 11),
+        ("December", 12),
+        ("Jan", 1),
+        ("Feb", 2),
+        ("Mar", 3),
+        ("Apr", 4),
+        ("Jun", 6),
+        ("Jul", 7),
+        ("Aug", 8),
+        ("Sep", 9),
+        ("Oct", 10),
+        ("Nov", 11),
+        ("Dec", 12),
     ];
-    let year = text.split_whitespace()
-        .filter_map(|w| { let d: String = w.chars().filter(|c| c.is_ascii_digit()).collect(); d.parse::<i32>().ok() })
+    let year = text
+        .split_whitespace()
+        .filter_map(|w| {
+            let d: String = w.chars().filter(|c| c.is_ascii_digit()).collect();
+            d.parse::<i32>().ok()
+        })
         .find(|&y| (1990..=2100).contains(&y));
-    let month = MONTHS.iter().find_map(|&(name, n)| text.contains(name).then_some(n));
+    let month = MONTHS
+        .iter()
+        .find_map(|&(name, n)| text.contains(name).then_some(n));
     (year, month)
 }
 
@@ -255,7 +355,7 @@ pub fn parse_phone_detail(html: &str) -> PhoneDetail {
     // GSMArena structure: <div id="specs-list"> with <table> rows.
     // Category label: <th scope="row" rowspan="N">Category</th> in the first row of each group.
     // Spec rows have td.ttl (key) and td.nfo (value).
-    let th_sel  = Selector::parse("th[scope=row]").unwrap();
+    let th_sel = Selector::parse("th[scope=row]").unwrap();
     let ttl_sel = Selector::parse("td.ttl").unwrap();
     let nfo_sel = Selector::parse("td.nfo").unwrap();
     let row_sel = Selector::parse("#specs-list tr").unwrap();
@@ -267,17 +367,34 @@ pub fn parse_phone_detail(html: &str) -> PhoneDetail {
         if let Some(th) = row.select(&th_sel).next() {
             current_category = th.text().collect::<String>().trim().to_string();
         }
-        if current_category.is_empty() { continue; }
+        if current_category.is_empty() {
+            continue;
+        }
 
-        let key = row.select(&ttl_sel).next()
+        let key = row
+            .select(&ttl_sel)
+            .next()
             .map(|td| td.text().collect::<String>().trim().to_string())
             .unwrap_or_default();
-        let val = row.select(&nfo_sel).next()
-            .map(|td| td.text().collect::<String>().replace('\u{00a0}', " ").trim().to_string())
+        let val = row
+            .select(&nfo_sel)
+            .next()
+            .map(|td| {
+                td.text()
+                    .collect::<String>()
+                    .replace('\u{00a0}', " ")
+                    .trim()
+                    .to_string()
+            })
             .unwrap_or_default();
 
-        if key.is_empty() || val.is_empty() || val == "-" { continue; }
-        specs.entry(current_category.clone()).or_default().insert(key, val);
+        if key.is_empty() || val.is_empty() || val == "-" {
+            continue;
+        }
+        specs
+            .entry(current_category.clone())
+            .or_default()
+            .insert(key, val);
     }
 
     let variants = parse_spec_versions(html);
@@ -288,11 +405,17 @@ pub fn parse_phone_detail(html: &str) -> PhoneDetail {
 /// Returns (model_num, display_name, "") — no separate URLs; all variants share one page.
 pub fn parse_spec_versions(html: &str) -> Vec<(String, String, String)> {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| regex::Regex::new(
-        r#"\["([a-z0-9]+)",\s*\{[^}]{0,300}"modelname":\s*"([^"]+)""#
-    ).unwrap());
-    let start = match html.find("SPEC_VERSIONS") { Some(i) => i, None => return vec![] };
-    let end = html[start..].find("</script>").map(|j| start + j).unwrap_or(html.len());
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(r#"\["([a-z0-9]+)",\s*\{[^}]{0,300}"modelname":\s*"([^"]+)""#).unwrap()
+    });
+    let start = match html.find("SPEC_VERSIONS") {
+        Some(i) => i,
+        None => return vec![],
+    };
+    let end = html[start..]
+        .find("</script>")
+        .map(|j| start + j)
+        .unwrap_or(html.len());
     re.captures_iter(&html[start..end])
         .map(|c| (c[1].to_string(), c[2].to_string(), String::new()))
         .collect()
@@ -304,14 +427,18 @@ pub fn parse_phone_name(html: &str) -> Option<String> {
     if let Ok(sel) = Selector::parse("h1.specs-phone-name-title") {
         if let Some(el) = doc.select(&sel).next() {
             let name = el.text().collect::<String>().trim().to_string();
-            if !name.is_empty() { return Some(name); }
+            if !name.is_empty() {
+                return Some(name);
+            }
         }
     }
     if let Ok(sel) = Selector::parse("title") {
         if let Some(el) = doc.select(&sel).next() {
             let title = el.text().collect::<String>();
             let name = title.split(" - ").next().unwrap_or("").trim().to_string();
-            if !name.is_empty() { return Some(name); }
+            if !name.is_empty() {
+                return Some(name);
+            }
         }
     }
     None
@@ -325,9 +452,13 @@ pub fn parse_phone_brand_link(html: &str) -> Option<(String, String)> {
         let href = a.value().attr("href").unwrap_or("");
         if href.contains("-phones-") && !href.starts_with("http") {
             let id = href.trim_end_matches(".php").to_string();
-            if id.is_empty() { continue; }
+            if id.is_empty() {
+                continue;
+            }
             let name = a.text().collect::<String>().trim().to_string();
-            if !name.is_empty() { return Some((id, name)); }
+            if !name.is_empty() {
+                return Some((id, name));
+            }
         }
     }
     None

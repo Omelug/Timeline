@@ -16,6 +16,10 @@ pub struct OfferSummary {
     pub condition: Option<String>,
     /// Shipping options: (method name, price in CZK), sorted cheapest first at parse time.
     pub shipping: Vec<(String, i64)>,
+    pub watchers: Option<i64>,
+    pub bidders: Option<i64>,
+    /// Current highest bid (biddingPrice), distinct from starting price.
+    pub highest_bid: Option<i64>,
 }
 
 pub struct SearchPage {
@@ -64,7 +68,10 @@ fn parse_items_json(html: &str) -> Vec<OfferSummary> {
             '[' | '{' => depth += 1,
             ']' | '}' => {
                 depth -= 1;
-                if depth == 0 { end = start + j + 1; break; }
+                if depth == 0 {
+                    end = start + j + 1;
+                    break;
+                }
             }
             _ => {}
         }
@@ -85,7 +92,8 @@ fn item_from_json(v: &serde_json::Value) -> Option<OfferSummary> {
     let seo_url = v["seoUrl"].as_str().unwrap_or("");
     let url = Some(format!("https://aukro.cz/{seo_url}-{id}"));
 
-    let price_czk = v["price"]["amount"].as_f64()
+    let price_czk = v["price"]["amount"]
+        .as_f64()
         .map(|f| f as i64)
         .filter(|&p| p > 0);
 
@@ -95,14 +103,16 @@ fn item_from_json(v: &serde_json::Value) -> Option<OfferSummary> {
 
     // condition: attributeId 48 = "Stav zboží"
     let condition = v["attributes"].as_array().and_then(|attrs| {
-        attrs.iter()
+        attrs
+            .iter()
             .find(|a| a["attributeId"].as_u64() == Some(48))
             .and_then(|a| a["attributeValue"].as_str())
             .map(normalise_condition)
     });
 
     // brand from last categoryPath segment, then title
-    let brand = v["categoryPath"].as_array()
+    let brand = v["categoryPath"]
+        .as_array()
         .and_then(|path| path.last())
         .and_then(|last| last["name"].as_str())
         .and_then(extract_brand_from_category_name)
@@ -110,7 +120,27 @@ fn item_from_json(v: &serde_json::Value) -> Option<OfferSummary> {
 
     let shipping = parse_shipping(v);
 
-    Some(OfferSummary { id, title, end_time, price_czk, seller, url, brand, condition, shipping })
+    let watchers = v["watchersCount"].as_i64();
+    let bidders = v["buyersCountRelative"].as_i64();
+    let highest_bid = v["biddingPrice"]["amount"]
+        .as_f64()
+        .map(|f| f as i64)
+        .filter(|&p| p > 0);
+
+    Some(OfferSummary {
+        id,
+        title,
+        end_time,
+        price_czk,
+        seller,
+        url,
+        brand,
+        condition,
+        shipping,
+        watchers,
+        bidders,
+        highest_bid,
+    })
 }
 
 /// Parse delivery/shipping options from the SSR JSON item object.
@@ -125,20 +155,27 @@ fn parse_shipping(v: &serde_json::Value) -> Vec<(String, i64)> {
         v.get("postage"),
     ];
     for arr_opt in candidates.into_iter().flatten() {
-        let Some(arr) = arr_opt.as_array() else { continue };
-        let mut options: Vec<(String, i64)> = arr.iter().filter_map(|item| {
-            let name = item.get("name")
-                .or_else(|| item.get("title"))
-                .or_else(|| item.get("methodName"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("Doprava")
-                .to_string();
-            let price = item.get("price")
-                .and_then(|p| p.get("amount").or(Some(p)))
-                .and_then(|p| p.as_f64())
-                .map(|f| f as i64)?;
-            Some((name, price))
-        }).collect();
+        let Some(arr) = arr_opt.as_array() else {
+            continue;
+        };
+        let mut options: Vec<(String, i64)> = arr
+            .iter()
+            .filter_map(|item| {
+                let name = item
+                    .get("name")
+                    .or_else(|| item.get("title"))
+                    .or_else(|| item.get("methodName"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Doprava")
+                    .to_string();
+                let price = item
+                    .get("price")
+                    .and_then(|p| p.get("amount").or(Some(p)))
+                    .and_then(|p| p.as_f64())
+                    .map(|f| f as i64)?;
+                Some((name, price))
+            })
+            .collect();
         if !options.is_empty() {
             options.sort_unstable_by_key(|(_, p)| *p);
             return options;
@@ -164,15 +201,34 @@ fn normalise_condition(raw: &str) -> String {
 
 fn extract_brand_from_category_name(name: &str) -> Option<String> {
     // "Mobilní telefony Jiné" / "Mobilní telefony" are too generic
-    if name.starts_with("Mobilní telefony") { return None; }
+    if name.starts_with("Mobilní telefony") {
+        return None;
+    }
     Some(normalise_brand(name))
 }
 
 fn extract_brand_from_title(title: &str) -> Option<String> {
     const KNOWN: &[&str] = &[
-        "iPhone", "Apple", "Samsung", "Galaxy", "Xiaomi", "Redmi", "POCO",
-        "Huawei", "Honor", "Google Pixel", "OnePlus", "Motorola", "Moto ",
-        "Nokia", "Sony", "Xperia", "OPPO", "Realme", "Nothing", "Fairphone",
+        "iPhone",
+        "Apple",
+        "Samsung",
+        "Galaxy",
+        "Xiaomi",
+        "Redmi",
+        "POCO",
+        "Huawei",
+        "Honor",
+        "Google Pixel",
+        "OnePlus",
+        "Motorola",
+        "Moto ",
+        "Nokia",
+        "Sony",
+        "Xperia",
+        "OPPO",
+        "Realme",
+        "Nothing",
+        "Fairphone",
     ];
     let lower = title.to_lowercase();
     for brand in KNOWN {
@@ -185,18 +241,41 @@ fn extract_brand_from_title(title: &str) -> Option<String> {
 
 fn normalise_brand(raw: &str) -> String {
     let lower = raw.to_lowercase();
-    if lower.contains("apple") || lower.contains("iphone") { return "Apple".into(); }
-    if lower.contains("samsung") { return "Samsung".into(); }
-    if lower.contains("xiaomi") || lower.contains("redmi") || lower.contains("poco") { return "Xiaomi".into(); }
-    if lower.contains("huawei") || lower.contains("honor") { return "Huawei".into(); }
-    if lower.contains("google") || lower.contains("pixel") { return "Google".into(); }
-    if lower.contains("oneplus") { return "OnePlus".into(); }
-    if lower.contains("motorola") || lower.contains("moto") { return "Motorola".into(); }
-    if lower.contains("nokia") { return "Nokia".into(); }
-    if lower.contains("sony") || lower.contains("xperia") { return "Sony".into(); }
-    if lower.contains("oppo") { return "OPPO".into(); }
+    if lower.contains("apple") || lower.contains("iphone") {
+        return "Apple".into();
+    }
+    if lower.contains("samsung") {
+        return "Samsung".into();
+    }
+    if lower.contains("xiaomi") || lower.contains("redmi") || lower.contains("poco") {
+        return "Xiaomi".into();
+    }
+    if lower.contains("huawei") || lower.contains("honor") {
+        return "Huawei".into();
+    }
+    if lower.contains("google") || lower.contains("pixel") {
+        return "Google".into();
+    }
+    if lower.contains("oneplus") {
+        return "OnePlus".into();
+    }
+    if lower.contains("motorola") || lower.contains("moto") {
+        return "Motorola".into();
+    }
+    if lower.contains("nokia") {
+        return "Nokia".into();
+    }
+    if lower.contains("sony") || lower.contains("xperia") {
+        return "Sony".into();
+    }
+    if lower.contains("oppo") {
+        return "OPPO".into();
+    }
     let mut chars = raw.chars();
-    chars.next().map(|c| c.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default()
+    chars
+        .next()
+        .map(|c| c.to_uppercase().collect::<String>() + chars.as_str())
+        .unwrap_or_default()
 }
 
 // ── Test helpers ──────────────────────────────────────────────────────────────
@@ -209,7 +288,8 @@ pub fn normalise_condition_for_test(s: &str) -> String {
 #[cfg(test)]
 pub fn extract_brand_for_test(v: &serde_json::Value) -> Option<String> {
     let title = v["name"].as_str().unwrap_or("");
-    v["categoryPath"].as_array()
+    v["categoryPath"]
+        .as_array()
         .and_then(|p| p.last())
         .and_then(|l| l["name"].as_str())
         .and_then(extract_brand_from_category_name)

@@ -36,7 +36,13 @@ pub(super) fn tag_parent_map(tags: &[TagDoc]) -> HashMap<Uuid, Option<Uuid>> {
                 }
                 cur = by_id
                     .get(&cid)
-                    .and_then(|p| p.prefix.iter().rev().find(|pid| by_id.contains_key(pid)).copied())
+                    .and_then(|p| {
+                        p.prefix
+                            .iter()
+                            .rev()
+                            .find(|pid| by_id.contains_key(pid))
+                            .copied()
+                    })
                     .filter(|pid| *pid != cid);
             }
             if !cycle {
@@ -249,9 +255,7 @@ impl App {
                 let list_ids: Vec<Uuid> = self
                     .tags_cache
                     .iter()
-                    .filter(|(_, full, ..)| {
-                        !query_active || full.to_lowercase().contains(&query)
-                    })
+                    .filter(|(_, full, ..)| !query_active || full.to_lowercase().contains(&query))
                     .map(|(id, ..)| *id)
                     .collect();
                 self.tags_view_cache_tree_rows = Vec::new();
@@ -360,9 +364,11 @@ impl App {
                 );
             } else {
                 ui.label(
-                    egui::RichText::new("Sorted list — lowest → highest priority. Bottom tag wins.")
-                        .weak()
-                        .small(),
+                    egui::RichText::new(
+                        "Sorted list — lowest → highest priority. Bottom tag wins.",
+                    )
+                    .weak()
+                    .small(),
                 );
             }
 
@@ -399,11 +405,7 @@ impl App {
                                 let arrow = if row.expanded { "▾" } else { "▸" };
                                 if ui
                                     .add(egui::Button::new(arrow).frame(false))
-                                    .on_hover_text(if row.expanded {
-                                        "Collapse"
-                                    } else {
-                                        "Expand"
-                                    })
+                                    .on_hover_text(if row.expanded { "Collapse" } else { "Expand" })
                                     .clicked()
                                 {
                                     do_toggle_collapse.push(*id);
@@ -480,11 +482,7 @@ impl App {
                                             do_edit = Some(*id);
                                         }
                                     }
-                                    if ui
-                                        .small_button("🗑")
-                                        .on_hover_text("Delete")
-                                        .clicked()
-                                    {
+                                    if ui.small_button("🗑").on_hover_text("Delete").clicked() {
                                         do_delete.push(*id);
                                     }
                                 },

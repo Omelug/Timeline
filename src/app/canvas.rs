@@ -2,16 +2,22 @@ use super::graph_layout;
 use super::*;
 use std::collections::{HashMap, HashSet};
 
-fn sorted_plugin_indices(plugins: &[Box<dyn crate::plugin::ViewPlugin>], order: &[String]) -> Vec<usize> {
+fn sorted_plugin_indices(
+    plugins: &[Box<dyn crate::plugin::ViewPlugin>],
+    order: &[String],
+) -> Vec<usize> {
     if order.is_empty() {
         return (0..plugins.len()).collect();
     }
-    let mut idxs: Vec<usize> = order.iter()
+    let mut idxs: Vec<usize> = order
+        .iter()
         .filter_map(|name| plugins.iter().position(|p| p.name() == name.as_str()))
         .collect();
     // Append any plugins not listed in axis_order at the end.
     for i in 0..plugins.len() {
-        if !idxs.contains(&i) { idxs.push(i); }
+        if !idxs.contains(&i) {
+            idxs.push(i);
+        }
     }
     idxs
 }
@@ -47,9 +53,7 @@ impl App {
         let max_name_len = self
             .sources
             .iter()
-            .filter(|s| {
-                self.filter.source_ids.is_empty() || self.filter.source_ids.contains(&s.id)
-            })
+            .filter(|s| self.filter.source_ids.is_empty() || self.filter.source_ids.contains(&s.id))
             .map(|s| s.name.chars().count())
             .max()
             .unwrap_or(6);
@@ -62,15 +66,17 @@ impl App {
                 let node_r = 7.0_f32;
                 let pad = 10.0_f32;
                 const TIME_AXIS_W: f32 = 56.0;
-                let view_axis_total_bar: f32 = self.view_plugins.iter()
-                    .map(|vp| vp.axis_width(&self.filter)).sum();
-                let slot_lo_pad = pad
-                    + if self.filter.show_time_axis && !self.filter.time_axis_right {
+                let view_axis_total_bar: f32 = self
+                    .view_plugins
+                    .iter()
+                    .map(|vp| vp.axis_width(&self.filter))
+                    .sum();
+                let slot_lo_pad =
+                    pad + if self.filter.show_time_axis && !self.filter.time_axis_right {
                         TIME_AXIS_W
                     } else {
                         0.0
-                    }
-                    + view_axis_total_bar;
+                    } + view_axis_total_bar;
 
                 let painter = ui.painter();
                 let rect = ui.max_rect();
@@ -78,11 +84,14 @@ impl App {
 
                 for (src_id, &col) in &self.timeline_cache_src_lane_map {
                     // origin.x in the canvas already accounts for scroll
-                    let x = self.timeline_last_origin_x + slot_lo_pad + col as f32 * slot_gap + node_r;
+                    let x =
+                        self.timeline_last_origin_x + slot_lo_pad + col as f32 * slot_gap + node_r;
                     if x < rect.min.x - slot_gap || x > rect.max.x + slot_gap {
                         continue;
                     }
-                    let Some(src) = self.sources.iter().find(|s| s.id == *src_id) else { continue };
+                    let Some(src) = self.sources.iter().find(|s| s.id == *src_id) else {
+                        continue;
+                    };
                     let color = self
                         .timeline_cache_src_colors
                         .get(src_id)
@@ -241,12 +250,26 @@ impl App {
                 src_cols.insert(id, col);
                 col += 1;
             }
-            let orphan_col = if orphan_rows.is_empty() { None } else { let c = col; col += 1; Some(c) };
+            let orphan_col = if orphan_rows.is_empty() {
+                None
+            } else {
+                let c = col;
+                col += 1;
+                Some(c)
+            };
             let mut conn_cols = std::collections::HashMap::new();
             for (id, rows) in &conn_input {
-                if !rows.is_empty() { conn_cols.insert(*id, col); col += 1; }
+                if !rows.is_empty() {
+                    conn_cols.insert(*id, col);
+                    col += 1;
+                }
             }
-            graph_layout::ColAssignment { src_cols, conn_cols, orphan_col, total_cols: col.max(1) }
+            graph_layout::ColAssignment {
+                src_cols,
+                conn_cols,
+                orphan_col,
+                total_cols: col.max(1),
+            }
         };
         self.timeline_cache_src_lane_map = asgn.src_cols;
         self.timeline_cache_conn_col_map = asgn.conn_cols;
@@ -329,10 +352,14 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let all_plugins = crate::plugins::all();
-            self.timeline_cache_src_plugin_idx = self.sources.iter()
+            self.timeline_cache_src_plugin_idx = self
+                .sources
+                .iter()
                 .filter_map(|s| {
                     s.source_id.as_deref().and_then(|sid| {
-                        all_plugins.iter().position(|p| p.plugin_id() == sid)
+                        all_plugins
+                            .iter()
+                            .position(|p| p.plugin_id() == sid)
                             .map(|i| (s.id, i))
                     })
                 })
@@ -364,7 +391,11 @@ impl App {
             TimeSpacing::Constant => (0..n).map(|i| i as f32 * step).collect(),
 
             TimeSpacing::Spread => {
-                let spread_step = if n > 1 { content_area / (n - 1) as f32 } else { 0.0 };
+                let spread_step = if n > 1 {
+                    content_area / (n - 1) as f32
+                } else {
+                    0.0
+                };
                 (0..n).map(|i| i as f32 * spread_step).collect()
             }
 
@@ -373,7 +404,10 @@ impl App {
                     .timeline_cache_event_indices
                     .iter()
                     .map(|&i| {
-                        self.events.get(i).and_then(|e| e.time).map(|t| t.timestamp())
+                        self.events
+                            .get(i)
+                            .and_then(|e| e.time)
+                            .map(|t| t.timestamp())
                     })
                     .collect();
 
@@ -435,7 +469,11 @@ impl App {
         const STEP_WITH_THUMBS: f32 = 90.0;
         const THUMB_W: f32 = 99.0;
         const THUMB_H: f32 = 56.0;
-        let step = if self.filter.show_yt_thumbnails { STEP_WITH_THUMBS } else { STEP_DEFAULT };
+        let step = if self.filter.show_yt_thumbnails {
+            STEP_WITH_THUMBS
+        } else {
+            STEP_DEFAULT
+        };
         let node_r = 7.0_f32;
         let pad = 10.0_f32;
         let header = if has_lanes { 80.0_f32 } else { 20.0_f32 };
@@ -449,14 +487,26 @@ impl App {
         const TIME_AXIS_W: f32 = 56.0;
         // Sum axis widths from all active view plugins.
         let view_axis_total: f32 = if !horiz {
-            self.view_plugins.iter().map(|vp| vp.axis_width(&self.filter)).sum()
-        } else { 0.0 };
-        let slot_lo_pad = pad
-            + if !horiz && show_time_axis && !time_axis_right { TIME_AXIS_W } else { 0.0 }
-            + view_axis_total;
+            self.view_plugins
+                .iter()
+                .map(|vp| vp.axis_width(&self.filter))
+                .sum()
+        } else {
+            0.0
+        };
+        let slot_lo_pad =
+            pad + if !horiz && show_time_axis && !time_axis_right {
+                TIME_AXIS_W
+            } else {
+                0.0
+            } + view_axis_total;
 
         // Per-row offsets along the time axis (from the content start, after header).
-        let avail = if horiz { ui.available_size().x } else { ui.available_size().y };
+        let avail = if horiz {
+            ui.available_size().x
+        } else {
+            ui.available_size().y
+        };
         let content_area = (avail - header - pad).max(step);
         let row_offsets = self.compute_row_offsets(content_area, step);
         let last_offset = row_offsets.last().copied().unwrap_or(0.0);
@@ -476,7 +526,9 @@ impl App {
             let h = if is_spread {
                 avail.max(120.0)
             } else {
-                (pad + header + last_offset + step + 40.0).max(avail).max(120.0)
+                (pad + header + last_offset + step + 40.0)
+                    .max(avail)
+                    .max(120.0)
             };
             (w, h)
         };
@@ -490,7 +542,8 @@ impl App {
         let click = response.interact_pointer_pos().filter(|_| clicked);
         let clip = ui.clip_rect();
 
-        let slot_center = |slot: usize| -> f32 { origin.x + slot_lo_pad + slot as f32 * slot_gap + node_r };
+        let slot_center =
+            |slot: usize| -> f32 { origin.x + slot_lo_pad + slot as f32 * slot_gap + node_r };
         let row_center = |row: usize| -> f32 {
             origin.y + header + row_offsets.get(row).copied().unwrap_or(row as f32 * step)
         };
@@ -529,8 +582,10 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             let all_src_plugins = crate::plugins::all();
             #[cfg(not(target_arch = "wasm32"))]
-            let global_src_plugins: Vec<&Box<dyn crate::plugin::SourcePlugin>> =
-                all_src_plugins.iter().filter(|p| p.decorate_global()).collect();
+            let global_src_plugins: Vec<&Box<dyn crate::plugin::SourcePlugin>> = all_src_plugins
+                .iter()
+                .filter(|p| p.decorate_global())
+                .collect();
             #[cfg(target_arch = "wasm32")]
             let global_src_plugins: Vec<&Box<dyn crate::plugin::SourcePlugin>> = vec![];
 
@@ -554,12 +609,12 @@ impl App {
                     0.3
                 }
             };
-            let orphan_dim: f32 =
-                if has_sel && sel_event_sources.is_some_and(|ids| !ids.is_empty()) {
-                    0.3
-                } else {
-                    1.0
-                };
+            let orphan_dim: f32 = if has_sel && sel_event_sources.is_some_and(|ids| !ids.is_empty())
+            {
+                0.3
+            } else {
+                1.0
+            };
 
             // Visible row range for virtualization
             let (row_min, row_max) = if n_events == 0 {
@@ -577,7 +632,9 @@ impl App {
                     )
                 };
                 // Binary search on row_offsets (sorted ascending) for viewport bounds.
-                let r0 = row_offsets.partition_point(|&y| y < lo.max(0.0)).saturating_sub(2);
+                let r0 = row_offsets
+                    .partition_point(|&y| y < lo.max(0.0))
+                    .saturating_sub(2);
                 let r1 = (row_offsets.partition_point(|&y| y <= hi) + 2).min(n_events - 1);
                 (r0.min(n_events - 1), r1)
             };
@@ -791,10 +848,8 @@ impl App {
                 let ev_id = ev.info.id;
 
                 // Cached visible source columns for this event (sorted by column)
-                let ev_src_cols: &[(Uuid, usize)] = ev_src_cols_cache
-                    .get(row)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]);
+                let ev_src_cols: &[(Uuid, usize)] =
+                    ev_src_cols_cache.get(row).map(Vec::as_slice).unwrap_or(&[]);
 
                 // Per-event lane dim: bright if any of the event's sources is selected
                 let lane_dim = if !has_sel {
@@ -870,11 +925,16 @@ impl App {
                 let plugin_node_style: Option<crate::plugin::NodeStyle> = {
                     // Source-specific style takes priority over global.
                     let src_style = ev.sources.iter().find_map(|sid| {
-                        src_plugin_idx.get(sid).and_then(|&pi| all_src_plugins.get(pi))
+                        src_plugin_idx
+                            .get(sid)
+                            .and_then(|&pi| all_src_plugins.get(pi))
                             .and_then(|p| p.node_style(ev, &self.tags, now))
                     });
-                    src_style.or_else(|| global_src_plugins.iter()
-                        .find_map(|p| p.node_style(ev, &self.tags, now)))
+                    src_style.or_else(|| {
+                        global_src_plugins
+                            .iter()
+                            .find_map(|p| p.node_style(ev, &self.tags, now))
+                    })
                 };
                 #[cfg(target_arch = "wasm32")]
                 let plugin_node_style: Option<crate::plugin::NodeStyle> = None;
@@ -884,9 +944,13 @@ impl App {
                 } else if is_conflict {
                     Color32::from_rgb(180, 40, 40)
                 } else {
-                    plugin_node_style.as_ref().and_then(|s| s.fill).unwrap_or(primary_color)
+                    plugin_node_style
+                        .as_ref()
+                        .and_then(|s| s.fill)
+                        .unwrap_or(primary_color)
                 };
-                let effective_node_r = node_r * plugin_node_style.as_ref().map_or(1.0, |s| s.radius_scale);
+                let effective_node_r =
+                    node_r * plugin_node_style.as_ref().map_or(1.0, |s| s.radius_scale);
                 painter.circle_filled(node_pos, effective_node_r, fill);
                 if is_sel {
                     painter.circle_stroke(
@@ -913,11 +977,18 @@ impl App {
                                         );
                                     }
                                     crate::plugin::EventDecoration::Ring { width, color } => {
-                                        painter.circle_stroke(node_pos, effective_node_r + width / 2.0, egui::Stroke::new(width, color));
+                                        painter.circle_stroke(
+                                            node_pos,
+                                            effective_node_r + width / 2.0,
+                                            egui::Stroke::new(width, color),
+                                        );
                                     }
                                     crate::plugin::EventDecoration::Icon { glyph, color } => {
                                         painter.text(
-                                            egui::pos2(node_pos.x, node_pos.y - effective_node_r - 4.0),
+                                            egui::pos2(
+                                                node_pos.x,
+                                                node_pos.y - effective_node_r - 4.0,
+                                            ),
                                             egui::Align2::CENTER_BOTTOM,
                                             glyph,
                                             egui::FontId::proportional(10.0),
@@ -945,7 +1016,11 @@ impl App {
                                 );
                             }
                             crate::plugin::EventDecoration::Ring { width, color } => {
-                                painter.circle_stroke(node_pos, effective_node_r + width / 2.0, egui::Stroke::new(width, color));
+                                painter.circle_stroke(
+                                    node_pos,
+                                    effective_node_r + width / 2.0,
+                                    egui::Stroke::new(width, color),
+                                );
                             }
                             crate::plugin::EventDecoration::Icon { glyph, color } => {
                                 painter.text(
@@ -963,14 +1038,25 @@ impl App {
                 // ── View plugin row elements (star axis etc.) ─────────────────
                 {
                     let view_axis_base = if view_axis_total > 0.0 {
-                        origin.x + pad + if show_time_axis && !time_axis_right { TIME_AXIS_W } else { 0.0 }
+                        origin.x
+                            + pad
+                            + if show_time_axis && !time_axis_right {
+                                TIME_AXIS_W
+                            } else {
+                                0.0
+                            }
                     } else {
                         0.0
                     };
-                    let row_click = if do_view_action.is_none() { click } else { None };
+                    let row_click = if do_view_action.is_none() {
+                        click
+                    } else {
+                        None
+                    };
                     let mut plugin_x = view_axis_base;
                     // Iterate plugins in axis_order sequence (empty = registration order).
-                    let sorted_idxs = sorted_plugin_indices(&self.view_plugins, &self.filter.axis_order);
+                    let sorted_idxs =
+                        sorted_plugin_indices(&self.view_plugins, &self.filter.axis_order);
                     for idx in sorted_idxs {
                         let vp = &self.view_plugins[idx];
                         let w = vp.axis_width(&self.filter);
@@ -1058,7 +1144,8 @@ impl App {
                 // ── YouTube thumbnail (vertical mode only) ───────────────────
                 #[cfg(not(target_arch = "wasm32"))]
                 if self.filter.show_yt_thumbnails && !horiz {
-                    let thumb_url: Option<String> = global_src_plugins.iter()
+                    let thumb_url: Option<String> = global_src_plugins
+                        .iter()
                         .find_map(|p| p.event_thumbnail_url(ev, &self.tags));
 
                     if let Some(url) = thumb_url {
@@ -1071,12 +1158,18 @@ impl App {
                         // Upgrade Ready → Loaded (TextureHandle must live on main thread).
                         {
                             let mut pending = self.thumbnail_pending.lock().unwrap();
-                            if let Some(ThumbnailPending::Ready { w, h, bytes }) = pending.remove(&url) {
+                            if let Some(ThumbnailPending::Ready { w, h, bytes }) =
+                                pending.remove(&url)
+                            {
                                 let color_image = egui::ColorImage::from_rgba_unmultiplied(
                                     [w as usize, h as usize],
                                     &bytes,
                                 );
-                                let handle = painter.ctx().load_texture(&url, color_image, Default::default());
+                                let handle = painter.ctx().load_texture(
+                                    &url,
+                                    color_image,
+                                    Default::default(),
+                                );
                                 self.thumbnail_handles.insert(url.clone(), handle);
                             }
                         }
@@ -1085,7 +1178,10 @@ impl App {
                             painter.image(
                                 handle.id(),
                                 thumb_rect,
-                                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                                egui::Rect::from_min_max(
+                                    egui::pos2(0.0, 0.0),
+                                    egui::pos2(1.0, 1.0),
+                                ),
                                 egui::Color32::WHITE,
                             );
                             // Click on thumbnail → open YouTube video.
@@ -1097,11 +1193,16 @@ impl App {
                                         let t = tag_map.get(tid)?;
                                         let full = t.full_name_with(&tag_map);
                                         let vid = full.strip_prefix("youtube::video::")?;
-                                        if vid.is_empty() { return None; }
+                                        if vid.is_empty() {
+                                            return None;
+                                        }
                                         Some(format!("https://youtube.com/watch?v={vid}"))
                                     });
                                     if let Some(open_url) = yt_url {
-                                        painter.ctx().open_url(egui::OpenUrl { url: open_url, new_tab: true });
+                                        painter.ctx().open_url(egui::OpenUrl {
+                                            url: open_url,
+                                            new_tab: true,
+                                        });
                                     }
                                 }
                             }
@@ -1117,7 +1218,10 @@ impl App {
                                     let mut p = pending_arc.lock().unwrap();
                                     match result {
                                         Ok((w, h, bytes)) => {
-                                            p.insert(url_clone, ThumbnailPending::Ready { w, h, bytes });
+                                            p.insert(
+                                                url_clone,
+                                                ThumbnailPending::Ready { w, h, bytes },
+                                            );
                                         }
                                         Err(_) => {
                                             p.insert(url_clone, ThumbnailPending::Failed);
@@ -1136,7 +1240,12 @@ impl App {
                     if let Some(ts) = ev.time {
                         let time_str = {
                             let mut buf = String::new();
-                            if std::fmt::write(&mut buf, format_args!("{}", ts.format(&self.filter.time_format))).is_ok() {
+                            if std::fmt::write(
+                                &mut buf,
+                                format_args!("{}", ts.format(&self.filter.time_format)),
+                            )
+                            .is_ok()
+                            {
                                 buf
                             } else {
                                 ts.format("%Y-%m-%d").to_string()
@@ -1145,7 +1254,8 @@ impl App {
                         let tc = Color32::from_gray(130);
                         if horiz {
                             // Vertical mode is x=time; for horizontal, x=time too.
-                            let tx = origin.x + header
+                            let tx = origin.x
+                                + header
                                 + row_offsets.get(row).copied().unwrap_or(row as f32 * step);
                             let ty = if time_axis_right {
                                 origin.y + canvas_h - 14.0
@@ -1163,12 +1273,18 @@ impl App {
                             let ty = row_center(row);
                             let (tx, align) = if time_axis_right {
                                 (
-                                    origin.x + slot_lo_pad + num_slots as f32 * slot_gap
-                                        + node_r + label_gap * 2.0,
+                                    origin.x
+                                        + slot_lo_pad
+                                        + num_slots as f32 * slot_gap
+                                        + node_r
+                                        + label_gap * 2.0,
                                     egui::Align2::LEFT_CENTER,
                                 )
                             } else {
-                                (origin.x + slot_lo_pad - label_gap, egui::Align2::RIGHT_CENTER)
+                                (
+                                    origin.x + slot_lo_pad - label_gap,
+                                    egui::Align2::RIGHT_CENTER,
+                                )
                             };
                             painter.text(
                                 egui::pos2(tx, ty),
@@ -1222,7 +1338,9 @@ impl App {
                 }
                 crate::plugin::ViewAction::RemoveTag { event_id, tag_path } => {
                     if let Some(tag_id) = self.find_or_create_tag_path(&tag_path) {
-                        self.update_event_tags(event_id, |ev| { ev.info.tags.remove(&tag_id); });
+                        self.update_event_tags(event_id, |ev| {
+                            ev.info.tags.remove(&tag_id);
+                        });
                     }
                 }
             }

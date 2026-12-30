@@ -1,5 +1,5 @@
-use super::{temp_app, cleanup};
 use super::scenarios;
+use super::{cleanup, temp_app};
 
 fn run_scenario(s: &scenarios::Scenario) {
     let (mut app, dir) = temp_app();
@@ -13,10 +13,16 @@ fn run_scenario(s: &scenarios::Scenario) {
 }
 
 #[test]
-fn scenario_create_event() { run_scenario(&scenarios::ALL[0]); }
+fn scenario_create_event() {
+    run_scenario(&scenarios::ALL[0]);
+}
 
 #[test]
-fn scenario_events_and_connection() { run_scenario(&scenarios::ALL[1]); }
+fn scenario_events_and_connection() {
+    run_scenario(&scenarios::ALL[1]);
+}
 
 #[test]
-fn scenario_tag_creation() { run_scenario(&scenarios::ALL[2]); }
+fn scenario_tag_creation() {
+    run_scenario(&scenarios::ALL[2]);
+}

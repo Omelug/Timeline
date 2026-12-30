@@ -1,10 +1,10 @@
+use super::client;
+use super::db::{Listing, ListingDb};
+use crate::plugin::{EventImport, ImportData};
+use crate::workers::WorkerHandle;
+use chrono::{Duration, Utc};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use chrono::{Duration, Utc};
-use crate::workers::WorkerHandle;
-use crate::plugin::{ImportData, EventImport};
-use super::db::{ListingDb, Listing};
-use super::client;
 
 pub type ImportQueue = Arc<Mutex<Vec<(String, ImportData)>>>;
 
@@ -16,7 +16,12 @@ const REQUEST_DELAY_MS: u64 = 1_100;
 
 // ── Hourly incremental scan ───────────────────────────────────────────────────
 
-pub fn run_hourly_scan(path: PathBuf, queue: ImportQueue, category_url: String, handle: WorkerHandle) {
+pub fn run_hourly_scan(
+    path: PathBuf,
+    queue: ImportQueue,
+    category_url: String,
+    handle: WorkerHandle,
+) {
     loop {
         handle.message("Aukro: starting hourly scan…");
         match run_scan_once(&path, &queue, &category_url, &handle, false) {
@@ -29,10 +34,9 @@ pub fn run_hourly_scan(path: PathBuf, queue: ImportQueue, category_url: String, 
         // Sleep until next hour, wake-able by cancel
         let wake_at = Utc::now() + Duration::hours(1);
         handle.log("Sleeping until next hourly scan…");
-        if handle.self_pause_with_wakeup(
-            "Waiting for next hourly scan…",
-            move || Utc::now() >= wake_at,
-        ) {
+        if handle.self_pause_with_wakeup("Waiting for next hourly scan…", move || {
+            Utc::now() >= wake_at
+        }) {
             return; // cancelled
         }
     }
@@ -40,7 +44,12 @@ pub fn run_hourly_scan(path: PathBuf, queue: ImportQueue, category_url: String, 
 
 // ── Daily full rescan ─────────────────────────────────────────────────────────
 
-pub fn run_full_rescan(path: PathBuf, queue: ImportQueue, category_url: String, handle: WorkerHandle) {
+pub fn run_full_rescan(
+    path: PathBuf,
+    queue: ImportQueue,
+    category_url: String,
+    handle: WorkerHandle,
+) {
     handle.message("Aukro: starting full rescan of active listings…");
     match run_full_rescan_impl(&path, &queue, &category_url, &handle) {
         Ok(n) => {
@@ -81,13 +90,17 @@ pub fn run_scan_once(
     let mut page = 0u32;
 
     'pages: loop {
-        if handle.poll() { return Err("cancelled".into()); }
+        if handle.poll() {
+            return Err("cancelled".into());
+        }
         handle.message(format!("Fetching page {page}…"));
 
         let result = client::search_phones(page, category_url)
             .map_err(|e| format!("search page {page}: {e}"))?;
 
-        if result.items.is_empty() { break; }
+        if result.items.is_empty() {
+            break;
+        }
 
         for item in &result.items {
             if newest_id.is_none() && page == 0 {
@@ -98,24 +111,15 @@ pub fn run_scan_once(
                     break 'pages;
                 }
             }
-            let listing = Listing {
-                id: item.id.clone(),
-                title: item.title.clone(),
-                end_time: item.end_time,
-                price_czk: item.price_czk,
-                seller: item.seller.clone(),
-                url: item.url.clone(),
-                brand: item.brand.clone(),
-                condition: item.condition.clone(),
-                fetched_at: Utc::now(),
-                finished: false,
-                shipping: item.shipping.clone(),
-            };
-            db.upsert_listing(&listing).map_err(|e| format!("DB upsert: {e}"))?;
+            let listing = listing_from_offer(item, false);
+            db.upsert_listing(&listing)
+                .map_err(|e| format!("DB upsert: {e}"))?;
             new_listings.push(listing);
         }
 
-        if !result.has_more { break; }
+        if !result.has_more {
+            break;
+        }
         page += 1;
 
         // Rate limit
@@ -149,35 +153,31 @@ fn run_full_rescan_impl(
 
     let mut page = 0u32;
     loop {
-        if handle.poll() { return Err("cancelled".into()); }
+        if handle.poll() {
+            return Err("cancelled".into());
+        }
         handle.message(format!("Full rescan page {}…", page + 1));
 
-        let result = client::search_phones(page, category_url).map_err(|e| format!("page {page}: {e}"))?;
+        let result =
+            client::search_phones(page, category_url).map_err(|e| format!("page {page}: {e}"))?;
         for item in &result.items {
             seen_ids.insert(item.id.clone());
-            let listing = crate::plugins::aukro_phones::db::Listing {
-                id: item.id.clone(),
-                title: item.title.clone(),
-                end_time: item.end_time,
-                price_czk: item.price_czk,
-                seller: item.seller.clone(),
-                url: item.url.clone(),
-                brand: item.brand.clone(),
-                condition: item.condition.clone(),
-                fetched_at: Utc::now(),
-                finished: false,
-                shipping: item.shipping.clone(),
-            };
-            db.upsert_listing(&listing).map_err(|e| format!("DB upsert: {e}"))?;
+            let listing = listing_from_offer(item, false);
+            db.upsert_listing(&listing)
+                .map_err(|e| format!("DB upsert: {e}"))?;
             updated.push(listing);
         }
-        if !result.has_more { break; }
+        if !result.has_more {
+            break;
+        }
         page += 1;
         sleep_interruptible(handle, REQUEST_DELAY_MS);
     }
 
     // Mark active DB listings not seen in this scan as finished
-    let active = db.get_active_listings().map_err(|e| format!("DB list: {e}"))?;
+    let active = db
+        .get_active_listings()
+        .map_err(|e| format!("DB list: {e}"))?;
     let mut newly_finished: Vec<Listing> = Vec::new();
     for l in &active {
         if !seen_ids.contains(&l.id) {
@@ -193,7 +193,8 @@ fn run_full_rescan_impl(
         queue.lock().unwrap().push((PLUGIN_ID.into(), data));
     }
 
-    db.set_setting("last_full_scan_ts", &Utc::now().timestamp().to_string()).ok();
+    db.set_setting("last_full_scan_ts", &Utc::now().timestamp().to_string())
+        .ok();
 
     let count = updated.len();
     if !updated.is_empty() {
@@ -207,12 +208,15 @@ fn run_full_rescan_impl(
 
 pub fn build_import_data(listings: Vec<Listing>) -> ImportData {
     let now = Utc::now();
-    let events = listings.into_iter().map(|l| EventImport {
-        name: l.title.clone(),
-        time: l.end_time,
-        tags: listing_tags(&l, now),
-        description: listing_description(&l),
-    }).collect();
+    let events = listings
+        .into_iter()
+        .map(|l| EventImport {
+            name: l.title.clone(),
+            time: l.end_time,
+            tags: listing_tags(&l, now),
+            description: listing_description(&l),
+        })
+        .collect();
 
     ImportData {
         source_name: SOURCE_NAME.into(),
@@ -223,22 +227,28 @@ pub fn build_import_data(listings: Vec<Listing>) -> ImportData {
 }
 
 fn listing_tags(l: &Listing, now: chrono::DateTime<Utc>) -> Vec<String> {
-    let mut tags = vec![
-        "aukro::auction".into(),
-        "category::phones".into(),
-    ];
+    let mut tags = vec!["aukro::auction".into(), "category::phones".into()];
     if let Some(ref brand) = l.brand {
         tags.push(format!("brand::{brand}"));
     }
     if let Some(ref cond) = l.condition {
         tags.push(format!("condition::{cond}"));
     }
+    if let Some(w) = l.watchers {
+        tags.push(format!("aukro::watchers::{w}"));
+    }
+    if let Some(b) = l.bidders {
+        tags.push(format!("aukro::bids::{b}"));
+    }
     if l.finished {
         tags.push("aukro::finished".into());
     } else if let Some(end) = l.end_time {
         let hours_left = (end - now).num_hours();
-        if hours_left < 24 { tags.push("auction::ending_today".into()); }
-        else if hours_left < 168 { tags.push("auction::ending_this_week".into()); }
+        if hours_left < 24 {
+            tags.push("auction::ending_today".into());
+        } else if hours_left < 168 {
+            tags.push("auction::ending_this_week".into());
+        }
     }
     tags
 }
@@ -252,7 +262,10 @@ fn listing_description(l: &Listing) -> String {
         md.push_str(&format!("**Prodejce:** {seller}\n\n"));
     }
     if let Some(ref end) = l.end_time {
-        md.push_str(&format!("**Konec aukce:** {}\n\n", end.format("%d. %m. %Y %H:%M UTC")));
+        md.push_str(&format!(
+            "**Konec aukce:** {}\n\n",
+            end.format("%d. %m. %Y %H:%M UTC")
+        ));
     }
     if !l.shipping.is_empty() {
         md.push_str("**Doprava** (od nejlevnější):\n");
@@ -261,11 +274,44 @@ fn listing_description(l: &Listing) -> String {
         }
         md.push('\n');
     }
+    if let Some(w) = l.watchers {
+        md.push_str(&format!("**Sledující:** {w}\n\n"));
+    }
+    if let Some(b) = l.bidders {
+        md.push_str(&format!("**Příhozy:** {b}\n\n"));
+    }
+    if let Some(hb) = l.highest_bid {
+        md.push_str(&format!("**Nejvyšší nabídka:** {} Kč\n\n", hb));
+    }
     if let Some(ref url) = l.url {
         md.push_str(&format!("[Přejít na aukci]({url})\n\n"));
     }
-    md.push_str(&format!("*Aktualizováno: {}*", Utc::now().format("%d. %m. %Y %H:%M UTC")));
+    md.push_str(&format!(
+        "*Aktualizováno: {}*",
+        Utc::now().format("%d. %m. %Y %H:%M UTC")
+    ));
     md
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+
+fn listing_from_offer(item: &client::OfferSummary, finished: bool) -> Listing {
+    Listing {
+        id: item.id.clone(),
+        title: item.title.clone(),
+        end_time: item.end_time,
+        price_czk: item.price_czk,
+        seller: item.seller.clone(),
+        url: item.url.clone(),
+        brand: item.brand.clone(),
+        condition: item.condition.clone(),
+        fetched_at: Utc::now(),
+        finished,
+        shipping: item.shipping.clone(),
+        watchers: item.watchers,
+        bidders: item.bidders,
+        highest_bid: item.highest_bid,
+    }
 }
 
 // ── Utilities ─────────────────────────────────────────────────────────────────
@@ -274,7 +320,9 @@ pub fn sleep_interruptible(handle: &WorkerHandle, ms: u64) -> bool {
     let steps = (ms / 100).max(1);
     for _ in 0..steps {
         std::thread::sleep(std::time::Duration::from_millis(100));
-        if handle.poll() { return true; }
+        if handle.poll() {
+            return true;
+        }
     }
     false
 }

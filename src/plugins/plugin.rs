@@ -1,8 +1,8 @@
 use chrono::{DateTime, Utc};
+pub use egui;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-pub use egui;
 
 use super::workers::WorkerRegistry;
 
@@ -34,15 +34,26 @@ pub struct ImportData {
     pub connections: Vec<ConnectionImport>,
 }
 
-pub enum ImportKind { File, Url }
+pub enum ImportKind {
+    File,
+    Url,
+}
 
 pub trait SourcePlugin: Send + Sync {
     fn name(&self) -> &str;
     fn plugin_id(&self) -> &str;
-    fn description(&self) -> &str { "" }
-    fn readme(&self) -> &str { "" }
-    fn import_kind(&self) -> ImportKind { ImportKind::File }
-    fn file_extensions(&self) -> &[&str] { &[] }
+    fn description(&self) -> &str {
+        ""
+    }
+    fn readme(&self) -> &str {
+        ""
+    }
+    fn import_kind(&self) -> ImportKind {
+        ImportKind::File
+    }
+    fn file_extensions(&self) -> &[&str] {
+        &[]
+    }
 
     fn import(&self, _path: &Path) -> Result<ImportData, String> {
         Err("file import not supported".into())
@@ -56,7 +67,9 @@ pub trait SourcePlugin: Send + Sync {
         _ctx: &PluginCtx,
     ) -> (Option<String>, bool) {
         let key = [self.plugin_id(), "::_url"].concat();
-        if !state.contains_key(&key) { state.insert(key.clone(), String::new()); }
+        if !state.contains_key(&key) {
+            state.insert(key.clone(), String::new());
+        }
         let input = state.get_mut(&key).unwrap();
         ui.label("URL:");
         ui.text_edit_singleline(input);
@@ -64,11 +77,17 @@ pub trait SourcePlugin: Send + Sync {
         (trigger.then(|| input.clone()), false)
     }
 
-    fn import_url(&self, _url: &str, _settings: &HashMap<String, String>) -> Result<Vec<ImportData>, String> {
+    fn import_url(
+        &self,
+        _url: &str,
+        _settings: &HashMap<String, String>,
+    ) -> Result<Vec<ImportData>, String> {
         Err("url import not supported".into())
     }
 
-    fn try_respawn(&self, _name: &str, _args: &str, _ctx: &PluginCtx) -> bool { false }
+    fn try_respawn(&self, _name: &str, _args: &str, _ctx: &PluginCtx) -> bool {
+        false
+    }
 
     /// Canvas decoration for events that belong to this plugin's source.
     /// Called per visible event row; return value is applied by the canvas.
@@ -77,14 +96,25 @@ pub trait SourcePlugin: Send + Sync {
         _ev: &crate::model::EventDoc,
         _tags: &[crate::model::TagDoc],
         _now: DateTime<Utc>,
-    ) -> Vec<EventDecoration> { vec![] }
+    ) -> Vec<EventDecoration> {
+        vec![]
+    }
 
     /// Optional override for how this event's circle looks.
-    fn node_style(&self, _ev: &crate::model::EventDoc, _tags: &[crate::model::TagDoc], _now: chrono::DateTime<chrono::Utc>) -> Option<NodeStyle> { None }
+    fn node_style(
+        &self,
+        _ev: &crate::model::EventDoc,
+        _tags: &[crate::model::TagDoc],
+        _now: chrono::DateTime<chrono::Utc>,
+    ) -> Option<NodeStyle> {
+        None
+    }
 
     /// If true, `event_decorations`, `node_style`, and `event_thumbnail_url` are
     /// called for ALL visible events, not just events owned by this plugin's source.
-    fn decorate_global(&self) -> bool { false }
+    fn decorate_global(&self) -> bool {
+        false
+    }
 
     /// Return a thumbnail image URL for `ev` if this plugin has one, else None.
     /// `all_tags` is the full tag list; filter by `ev.info.tags` to find matches.
@@ -93,7 +123,9 @@ pub trait SourcePlugin: Send + Sync {
         &self,
         _ev: &crate::model::EventDoc,
         _all_tags: &[crate::model::TagDoc],
-    ) -> Option<String> { None }
+    ) -> Option<String> {
+        None
+    }
 }
 
 // ── Canvas decoration types ───────────────────────────────────────────────────
@@ -106,7 +138,10 @@ pub enum EventDecoration {
     /// Draw a ring (border) around the event circle.
     Ring { width: f32, color: egui::Color32 },
     /// Draw a small text/emoji overlay above the event circle.
-    Icon { glyph: &'static str, color: egui::Color32 },
+    Icon {
+        glyph: &'static str,
+        color: egui::Color32,
+    },
 }
 
 /// Override for the event circle's visual appearance.
@@ -119,7 +154,12 @@ pub struct NodeStyle {
 }
 
 impl Default for NodeStyle {
-    fn default() -> Self { Self { fill: None, radius_scale: 1.0 } }
+    fn default() -> Self {
+        Self {
+            fill: None,
+            radius_scale: 1.0,
+        }
+    }
 }
 
 // ── View plugin (canvas UI injection) ────────────────────────────────────────
@@ -140,9 +180,15 @@ pub struct ViewDrawCtx<'a> {
 /// Action returned from a ViewPlugin so the canvas can apply it.
 pub enum ViewAction {
     /// Find or create tag at `tag_path` and toggle it on `event_id`.
-    ToggleTag { event_id: uuid::Uuid, tag_path: String },
+    ToggleTag {
+        event_id: uuid::Uuid,
+        tag_path: String,
+    },
     /// Remove tag at `tag_path` from `event_id` if present.
-    RemoveTag { event_id: uuid::Uuid, tag_path: String },
+    RemoveTag {
+        event_id: uuid::Uuid,
+        tag_path: String,
+    },
 }
 
 /// A plugin that injects UI elements into the timeline canvas per event row.
@@ -150,7 +196,9 @@ pub enum ViewAction {
 pub trait ViewPlugin: Send + Sync {
     fn name(&self) -> &str;
     /// Width of axis column needed in the left margin. 0 if this plugin adds no axis.
-    fn axis_width(&self, _filter: &crate::model::FilterState) -> f32 { 0.0 }
+    fn axis_width(&self, _filter: &crate::model::FilterState) -> f32 {
+        0.0
+    }
     /// Draw per-event-row UI elements. Return an action to apply, or None.
     fn draw_row(&self, painter: &egui::Painter, ctx: ViewDrawCtx) -> Option<ViewAction>;
 }

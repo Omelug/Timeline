@@ -6,6 +6,12 @@ use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use egui_extras::DatePickerButton;
 use uuid::Uuid;
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::{
+    db,
+    plugin::{ImportData, ImportQueue},
+    workers::WorkerRegistry,
+};
 use crate::{
     filter::{connection_visible, event_visible, tag_by_id},
     keybinds::KeybindsConfig,
@@ -14,12 +20,6 @@ use crate::{
     snapshot::ProjectSnapshot,
     sort::sort_events,
     store::{MemoryStore, Store},
-};
-#[cfg(not(target_arch = "wasm32"))]
-use crate::{
-    db,
-    plugin::{ImportData, ImportQueue},
-    workers::WorkerRegistry,
 };
 
 mod canvas;
@@ -124,14 +124,7 @@ pub(super) struct TimelineEdge {
     pub to_row: usize,
 }
 
-pub(super) type TagCacheEntry = (
-    Uuid,
-    String,
-    Option<[u8; 3]>,
-    Option<[u8; 3]>,
-    usize,
-    usize,
-);
+pub(super) type TagCacheEntry = (Uuid, String, Option<[u8; 3]>, Option<[u8; 3]>, usize, usize);
 
 // Shared Ctrl/Shift selection state for UUID-keyed panels (Tags, Connection Types).
 #[derive(Default)]
@@ -442,7 +435,8 @@ pub struct App {
     pub(super) view_plugins: Vec<Box<dyn crate::plugin::ViewPlugin>>,
     /// Shared pending state for thumbnail fetches (accessible from fetch threads).
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) thumbnail_pending: std::sync::Arc<std::sync::Mutex<HashMap<String, ThumbnailPending>>>,
+    pub(super) thumbnail_pending:
+        std::sync::Arc<std::sync::Mutex<HashMap<String, ThumbnailPending>>>,
     /// Loaded egui texture handles — main thread only (TextureHandle is not Send).
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) thumbnail_handles: HashMap<String, egui::TextureHandle>,
@@ -757,7 +751,10 @@ impl App {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         Self::configure_fonts(&cc.egui_ctx);
-        let cli_path = std::env::args().nth(1).map(PathBuf::from).filter(|p| p.is_dir());
+        let cli_path = std::env::args()
+            .nth(1)
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir());
         let mut app = Self::open(cli_path.unwrap_or_else(default_project_path));
         if std::env::var("TIMELINE_TEST_PANEL").is_ok() {
             app.show_test_panel = true;
@@ -871,7 +868,8 @@ impl App {
         self.data_version = self.data_version.wrapping_add(1);
 
         // Keep active_view_id pointing at an existing view; if stale or absent, pick first.
-        let active_exists = self.active_view_id
+        let active_exists = self
+            .active_view_id
             .is_some_and(|id| self.saved_views.iter().any(|v| v.id == id));
         if !active_exists {
             if let Some(first) = self.saved_views.first().cloned() {
@@ -965,15 +963,32 @@ impl App {
     /// Find or create a tag by `::` path; returns its UUID.
     /// Creates missing path segments with no color and order = 0.
     pub(super) fn find_or_create_tag_path(&mut self, path: &str) -> Option<Uuid> {
-        let parts: Vec<&str> = path.split("::").map(str::trim).filter(|s| !s.is_empty()).collect();
-        if parts.is_empty() { return None; }
+        let parts: Vec<&str> = path
+            .split("::")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if parts.is_empty() {
+            return None;
+        }
         let mut prefix: Vec<Uuid> = vec![];
         let mut final_id = Uuid::nil();
         for part in &parts {
-            if let Some(t) = self.tags.iter().find(|t| t.name == *part && t.prefix == prefix) {
+            if let Some(t) = self
+                .tags
+                .iter()
+                .find(|t| t.name == *part && t.prefix == prefix)
+            {
                 final_id = t.id;
             } else {
-                let tag = TagDoc { id: Uuid::new_v4(), name: part.to_string(), prefix: prefix.clone(), order: 0, bg_color: None, text_color: None };
+                let tag = TagDoc {
+                    id: Uuid::new_v4(),
+                    name: part.to_string(),
+                    prefix: prefix.clone(),
+                    order: 0,
+                    bg_color: None,
+                    text_color: None,
+                };
                 final_id = tag.id;
                 self.push_undo(UndoOp::CreateTag(final_id));
                 self.store.save_tag(&tag);
@@ -996,7 +1011,9 @@ impl App {
     /// Tag-only update: saves and patches in-memory without a full DB reload.
     /// Safe because tag changes don't affect ordering, connections, or sources.
     pub(super) fn update_event_tags(&mut self, id: Uuid, f: impl FnOnce(&mut EventDoc)) {
-        let Some(idx) = self.events.iter().position(|e| e.info.id == id) else { return };
+        let Some(idx) = self.events.iter().position(|e| e.info.id == id) else {
+            return;
+        };
         let undo = UndoOp::Event(self.events[idx].clone());
         self.push_undo(undo);
         f(&mut self.events[idx]);
@@ -1315,11 +1332,8 @@ impl App {
                     .map(move |sid| ((*sid, e.info.name.clone()), e.info.id))
             })
             .collect();
-        let mut event_docs: HashMap<Uuid, EventDoc> = self
-            .events
-            .iter()
-            .map(|e| (e.info.id, e.clone()))
-            .collect();
+        let mut event_docs: HashMap<Uuid, EventDoc> =
+            self.events.iter().map(|e| (e.info.id, e.clone())).collect();
         let mut source_ids: Vec<Uuid> = Vec::new();
         let mut events_added = 0;
 
@@ -1467,8 +1481,8 @@ impl App {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn load_external_repos() -> Vec<ExternalPluginRepo> {
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("external_plugins.json");
+        let path =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("external_plugins.json");
         std::fs::read_to_string(path)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
@@ -1477,8 +1491,8 @@ impl App {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn save_external_repos(&self) {
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("external_plugins.json");
+        let path =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("external_plugins.json");
         if let Ok(json) = serde_json::to_string_pretty(&self.external_repos) {
             std::fs::write(path, json).ok();
         }
@@ -1567,7 +1581,6 @@ impl App {
         self.extra_selected.clear();
         self.reload();
     }
-
 }
 
 #[cfg(test)]
@@ -1848,9 +1861,12 @@ impl App {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn last_project_file() -> Option<PathBuf> {
-    std::env::var("HOME")
-        .ok()
-        .map(|h| PathBuf::from(h).join(".config").join("timeline").join("last_project"))
+    std::env::var("HOME").ok().map(|h| {
+        PathBuf::from(h)
+            .join(".config")
+            .join("timeline")
+            .join("last_project")
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1866,9 +1882,12 @@ pub(super) fn save_last_project(path: &Path) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn recent_projects_file() -> Option<PathBuf> {
-    std::env::var("HOME")
-        .ok()
-        .map(|h| PathBuf::from(h).join(".config").join("timeline").join("recent_projects.json"))
+    std::env::var("HOME").ok().map(|h| {
+        PathBuf::from(h)
+            .join(".config")
+            .join("timeline")
+            .join("recent_projects.json")
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]

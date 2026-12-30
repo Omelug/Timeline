@@ -26,13 +26,17 @@ pub trait Store {
 
     /// Batch upsert. Default is a loop; backends may override for O(N) performance.
     fn save_events_batch(&self, items: &[EventDoc]) {
-        for item in items { self.save_event(item); }
+        for item in items {
+            self.save_event(item);
+        }
     }
 
     /// Returns a cloned DB handle for spawning background import threads.
     /// Only BonsaiStore returns Some; MemoryStore returns None.
     #[cfg(not(target_arch = "wasm32"))]
-    fn clone_bonsai_db(&self) -> Option<bonsaidb::local::Database> { None }
+    fn clone_bonsai_db(&self) -> Option<bonsaidb::local::Database> {
+        None
+    }
 
     fn delete_event(&self, id: Uuid);
     fn delete_connection(&self, id: Uuid);
@@ -95,11 +99,7 @@ impl Store for MemoryStore {
 
     fn save_event(&self, item: &EventDoc) {
         let mut snap = self.snapshot.borrow_mut();
-        if let Some(existing) = snap
-            .events
-            .iter_mut()
-            .find(|d| d.info.id == item.info.id)
-        {
+        if let Some(existing) = snap.events.iter_mut().find(|d| d.info.id == item.info.id) {
             *existing = item.clone();
         } else {
             snap.events.push(item.clone());
@@ -121,8 +121,22 @@ impl Store for MemoryStore {
         ConnectionDoc,
         |d: &ConnectionDoc| d.info.id
     );
-    memory_collection!(load_tags, save_tag, delete_tag, tags, TagDoc, |d: &TagDoc| d.id);
-    memory_collection!(load_sources, save_source, delete_source, sources, SourceDoc, |d: &SourceDoc| d.id);
+    memory_collection!(
+        load_tags,
+        save_tag,
+        delete_tag,
+        tags,
+        TagDoc,
+        |d: &TagDoc| d.id
+    );
+    memory_collection!(
+        load_sources,
+        save_source,
+        delete_source,
+        sources,
+        SourceDoc,
+        |d: &SourceDoc| d.id
+    );
     memory_collection!(
         load_conn_types,
         save_conn_type,
@@ -202,7 +216,9 @@ mod native {
     }
 
     impl Store for BonsaiStore {
-        fn clone_bonsai_db(&self) -> Option<Database> { Some(self.db.clone()) }
+        fn clone_bonsai_db(&self) -> Option<Database> {
+            Some(self.db.clone())
+        }
 
         fn load_events(&self) -> Vec<EventDoc> {
             EventDoc::all(&self.db)
@@ -218,6 +234,14 @@ mod native {
         }
 
         fn save_event(&self, item: &EventDoc) {
+            if item.bonsai_key != 0 {
+                if let Ok(Some(mut doc)) = EventDoc::get(&item.bonsai_key, &self.db) {
+                    doc.contents = item.clone();
+                    doc.update(&self.db).ok();
+                    return;
+                }
+            }
+            // bonsai_key unknown (new event) — scan to avoid duplicates
             let docs = EventDoc::all(&self.db).query().unwrap_or_default();
             for mut doc in docs {
                 if doc.contents.info.id == item.info.id {
@@ -230,7 +254,9 @@ mod native {
         }
 
         fn save_events_batch(&self, items: &[EventDoc]) {
-            if items.is_empty() { return; }
+            if items.is_empty() {
+                return;
+            }
             let existing: std::collections::HashMap<Uuid, _> = EventDoc::all(&self.db)
                 .query()
                 .unwrap_or_default()
@@ -269,7 +295,13 @@ mod native {
             |d: &ConnectionDoc| d.info.id
         );
         bonsai_collection!(load_tags, save_tag, delete_tag, TagDoc, |d: &TagDoc| d.id);
-        bonsai_collection!(load_sources, save_source, delete_source, SourceDoc, |d: &SourceDoc| d.id);
+        bonsai_collection!(
+            load_sources,
+            save_source,
+            delete_source,
+            SourceDoc,
+            |d: &SourceDoc| d.id
+        );
         bonsai_collection!(
             load_conn_types,
             save_conn_type,

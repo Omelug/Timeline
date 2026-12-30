@@ -1,7 +1,7 @@
-use egui::{vec2, Event, Key, Modifiers, Pos2, RawInput, Rect};
+use egui::{Event, Key, Modifiers, Pos2, RawInput, Rect, vec2};
 
 use super::{cleanup, temp_app};
-use crate::app::{App, Selected, LANE_COLORS};
+use crate::app::{App, LANE_COLORS, Selected};
 use crate::model::SourceDoc;
 
 fn add_source(app: &mut App, name: &str) -> uuid::Uuid {

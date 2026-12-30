@@ -144,7 +144,11 @@ impl ProxyPool {
             None => {
                 // If every non-in_use entry is broken, no amount of waiting will help.
                 let all_broken = self.entries.iter().all(|e| e.in_use || e.broken);
-                if all_broken { ProxyRequest::NoProxy } else { ProxyRequest::AllInUse }
+                if all_broken {
+                    ProxyRequest::NoProxy
+                } else {
+                    ProxyRequest::AllInUse
+                }
             }
             Some(i) => {
                 self.entries[i].in_use = true;
@@ -869,7 +873,11 @@ fn do_fetch_and_merge(source: ProxyListSource) {
         .collect();
 
     // A proxy re-appearing in the list may be alive again — give it a fresh start.
-    for e in p.entries.iter_mut().filter(|e| fetched_set.contains(&e.url) && e.broken) {
+    for e in p
+        .entries
+        .iter_mut()
+        .filter(|e| fetched_set.contains(&e.url) && e.broken)
+    {
         e.broken = false;
         e.error_count = 0;
         e.score = 0;

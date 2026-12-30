@@ -29,11 +29,19 @@ impl App {
                         ui.horizontal(|ui| {
                             // Status badge
                             let (color, label) = match &info.status {
-                                WorkerStatus::Running        => (Color32::from_rgb(80, 200, 80), "▶ Running".to_string()),
-                                WorkerStatus::Paused(reason) => (Color32::YELLOW, format!("⏸ Paused: {reason}")),
-                                WorkerStatus::Done           => (Color32::GRAY, "✓ Done".to_string()),
-                                WorkerStatus::Cancelled      => (Color32::DARK_GRAY, "✖ Cancelled".to_string()),
-                                WorkerStatus::Error(_)       => (Color32::from_rgb(220, 80, 80), "✖ Error".to_string()),
+                                WorkerStatus::Running => {
+                                    (Color32::from_rgb(80, 200, 80), "▶ Running".to_string())
+                                }
+                                WorkerStatus::Paused(reason) => {
+                                    (Color32::YELLOW, format!("⏸ Paused: {reason}"))
+                                }
+                                WorkerStatus::Done => (Color32::GRAY, "✓ Done".to_string()),
+                                WorkerStatus::Cancelled => {
+                                    (Color32::DARK_GRAY, "✖ Cancelled".to_string())
+                                }
+                                WorkerStatus::Error(_) => {
+                                    (Color32::from_rgb(220, 80, 80), "✖ Error".to_string())
+                                }
                             };
                             ui.label(egui::RichText::new(&label).color(color).small().strong());
 
@@ -41,32 +49,35 @@ impl App {
                             ui.label(egui::RichText::new(&info.name).monospace().small());
                             ui.weak(format!("[{}]", info.plugin_id));
 
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let id = info.id;
-                                match &info.status {
-                                    WorkerStatus::Running => {
-                                        if ui.small_button("✖ Cancel").clicked() {
-                                            self.workers.send_cmd(id, WorkerCmd::Cancel);
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let id = info.id;
+                                    match &info.status {
+                                        WorkerStatus::Running => {
+                                            if ui.small_button("✖ Cancel").clicked() {
+                                                self.workers.send_cmd(id, WorkerCmd::Cancel);
+                                            }
+                                            if ui.small_button("⏸ Pause").clicked() {
+                                                self.workers.send_cmd(id, WorkerCmd::Pause);
+                                            }
                                         }
-                                        if ui.small_button("⏸ Pause").clicked() {
-                                            self.workers.send_cmd(id, WorkerCmd::Pause);
+                                        WorkerStatus::Paused(_) => {
+                                            if ui.small_button("✖ Cancel").clicked() {
+                                                self.workers.send_cmd(id, WorkerCmd::Cancel);
+                                            }
+                                            if ui.small_button("▶ Resume").clicked() {
+                                                self.workers.send_cmd(id, WorkerCmd::Resume);
+                                            }
+                                        }
+                                        _ => {
+                                            if ui.small_button("✖ Clear").clicked() {
+                                                self.workers.remove_one(id);
+                                            }
                                         }
                                     }
-                                    WorkerStatus::Paused(_) => {
-                                        if ui.small_button("✖ Cancel").clicked() {
-                                            self.workers.send_cmd(id, WorkerCmd::Cancel);
-                                        }
-                                        if ui.small_button("▶ Resume").clicked() {
-                                            self.workers.send_cmd(id, WorkerCmd::Resume);
-                                        }
-                                    }
-                                    _ => {
-                                        if ui.small_button("✖ Clear").clicked() {
-                                            self.workers.remove_one(id);
-                                        }
-                                    }
-                                }
-                            });
+                                },
+                            );
                         });
 
                         // Current status / error message
@@ -81,7 +92,8 @@ impl App {
                         // Expandable log
                         if !info.log.is_empty() {
                             egui::CollapsingHeader::new(
-                                egui::RichText::new(format!("Log ({} entries)", info.log.len())).small()
+                                egui::RichText::new(format!("Log ({} entries)", info.log.len()))
+                                    .small(),
                             )
                             .id_salt(info.id)
                             .show(ui, |ui| {
@@ -91,7 +103,9 @@ impl App {
                                     .id_salt(("log", info.id))
                                     .show(ui, |ui| {
                                         for entry in &info.log {
-                                            ui.label(egui::RichText::new(entry).monospace().small());
+                                            ui.label(
+                                                egui::RichText::new(entry).monospace().small(),
+                                            );
                                         }
                                     });
                             });

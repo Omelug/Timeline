@@ -15,22 +15,49 @@ where
         let r = f();
         *result2.lock().unwrap() = Some(r);
     });
-    BgJobState::Running { label: label.into(), result }
+    BgJobState::Running {
+        label: label.into(),
+        result,
+    }
 }
 
 fn git_sync_repo(repo: &ExternalPluginRepo) -> (bool, String) {
-    let dir = std::path::PathBuf::from(SOURCE_ROOT).join("plugins").join(&repo.dir);
+    let dir = std::path::PathBuf::from(SOURCE_ROOT)
+        .join("plugins")
+        .join(&repo.dir);
     let (args, cwd): (Vec<&str>, std::path::PathBuf) = if dir.exists() {
-        (vec!["-C", dir.to_str().unwrap_or(""), "pull"], std::path::PathBuf::from(SOURCE_ROOT))
+        (
+            vec!["-C", dir.to_str().unwrap_or(""), "pull"],
+            std::path::PathBuf::from(SOURCE_ROOT),
+        )
     } else {
-        (vec!["clone", "--branch", repo.branch.as_str(), repo.url.as_str(), dir.to_str().unwrap_or("")],
-         std::path::PathBuf::from(SOURCE_ROOT).join("plugins"))
+        (
+            vec![
+                "clone",
+                "--branch",
+                repo.branch.as_str(),
+                repo.url.as_str(),
+                dir.to_str().unwrap_or(""),
+            ],
+            std::path::PathBuf::from(SOURCE_ROOT).join("plugins"),
+        )
     };
-    match std::process::Command::new("git").args(&args).current_dir(&cwd).output() {
+    match std::process::Command::new("git")
+        .args(&args)
+        .current_dir(&cwd)
+        .output()
+    {
         Ok(out) => {
             let ok = out.status.success();
             let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            (ok, if ok { format!("Synced {}", repo.dir) } else { msg })
+            (
+                ok,
+                if ok {
+                    format!("Synced {}", repo.dir)
+                } else {
+                    msg
+                },
+            )
         }
         Err(e) => (false, format!("git: {e}")),
     }
@@ -501,12 +528,20 @@ impl App {
             crate::proxy::save(&self.project_path, en, urls);
         }
         if do_merge_proxy {
-            let text = self.plugin_settings.get("_proxy::text").cloned().unwrap_or_default();
+            let text = self
+                .plugin_settings
+                .get("_proxy::text")
+                .cloned()
+                .unwrap_or_default();
             let proxies = crate::proxy::parse_proxy_list(&text);
             crate::proxy::merge(&self.project_path, proxies);
         }
         if do_save_proxy {
-            let text = self.plugin_settings.get("_proxy::text").cloned().unwrap_or_default();
+            let text = self
+                .plugin_settings
+                .get("_proxy::text")
+                .cloned()
+                .unwrap_or_default();
             let enabled = crate::proxy::pool().lock().unwrap().enabled;
             let proxies = crate::proxy::parse_proxy_list(&text);
             crate::proxy::save(&self.project_path, enabled, proxies);
@@ -520,11 +555,19 @@ impl App {
             }
         }
         if let Some(pid) = do_import_file {
-            let found = plugins::all().into_iter().find(|p| p.plugin_id() == pid.as_str());
+            let found = plugins::all()
+                .into_iter()
+                .find(|p| p.plugin_id() == pid.as_str());
             if let Some(plugin) = found {
-                let exts: Vec<String> = plugin.file_extensions().iter().map(|s| s.to_string()).collect();
+                let exts: Vec<String> = plugin
+                    .file_extensions()
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect();
                 let mut d = rfd::FileDialog::new();
-                for ext in &exts { d = d.add_filter(ext, &[ext.as_str()]); }
+                for ext in &exts {
+                    d = d.add_filter(ext, &[ext.as_str()]);
+                }
                 if let Some(path) = d.pick_file() {
                     match plugin.import(&path) {
                         Ok(data) => {
@@ -537,7 +580,9 @@ impl App {
             }
         }
         if let Some((pid, query)) = do_import_url {
-            let found = plugins::all().into_iter().find(|p| p.plugin_id() == pid.as_str());
+            let found = plugins::all()
+                .into_iter()
+                .find(|p| p.plugin_id() == pid.as_str());
             if let Some(plugin) = found {
                 let settings = self.plugin_settings.clone();
                 // ponytail: blocks UI during fetch (~1–5s); add threading if it becomes a problem
@@ -550,7 +595,9 @@ impl App {
                 }
             }
         }
-        if do_save_settings { self.save_plugin_settings(); }
+        if do_save_settings {
+            self.save_plugin_settings();
+        }
 
         if do_save_list_sources {
             crate::proxy::set_list_sources(&self.project_path, self.proxy_list_draft.clone());

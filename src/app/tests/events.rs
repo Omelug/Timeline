@@ -1,4 +1,4 @@
-use super::{temp_app, cleanup};
+use super::{cleanup, temp_app};
 
 #[test]
 fn create_event_appears_in_list() {
@@ -34,7 +34,10 @@ fn timed_event_stores_time() {
     let (mut app, dir) = temp_app();
     let t = chrono::DateTime::from_timestamp(1_000_000, 0).unwrap();
     let id = app.create_event("Timed".into(), String::new(), Some(t));
-    assert_eq!(app.events().iter().find(|e| e.info.id == id).unwrap().time, Some(t));
+    assert_eq!(
+        app.events().iter().find(|e| e.info.id == id).unwrap().time,
+        Some(t)
+    );
     cleanup(dir);
 }
 

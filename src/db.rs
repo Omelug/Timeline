@@ -3,8 +3,8 @@ use std::path::Path;
 use bonsaidb::{
     core::schema::Schema,
     local::{
-        config::{Builder, StorageConfiguration},
         Database,
+        config::{Builder, StorageConfiguration},
     },
 };
 

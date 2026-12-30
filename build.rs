@@ -7,7 +7,15 @@
 
 use std::path::PathBuf;
 
-const BUILTINS: &[&str] = &["txt_source", "yt_comments", "gsmarena_api", "aukro_phones", "star_plugin"];
+const BUILTINS: &[&str] = &[
+    "txt_source",
+    "yt_comments",
+    "gsmarena_api",
+    "aukro_phones",
+    "star_plugin",
+    "aukro_price_axis",
+    "aukro_watchers_axis",
+];
 
 fn main() {
     let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
@@ -47,9 +55,5 @@ fn main() {
     code.push_str("] }\n");
 
     let out_dir = std::env::var("OUT_DIR").unwrap();
-    std::fs::write(
-        PathBuf::from(out_dir).join("external_plugins_gen.rs"),
-        code,
-    )
-    .unwrap();
+    std::fs::write(PathBuf::from(out_dir).join("external_plugins_gen.rs"), code).unwrap();
 }

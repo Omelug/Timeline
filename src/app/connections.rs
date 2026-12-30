@@ -7,7 +7,7 @@ impl App {
         let mut do_delete: Vec<Uuid> = Vec::new();
         let mut do_add = false;
 
-        let ctrl  = ctx.input(|i| i.modifiers.ctrl);
+        let ctrl = ctx.input(|i| i.modifiers.ctrl);
         let shift = ctx.input(|i| i.modifiers.shift);
 
         CentralPanel::default().show(ctx, |ui| {
@@ -15,8 +15,11 @@ impl App {
 
             // ── Add form (before the list) ────────────────────────────────────
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.add_conn_type_name)
-                    .hint_text("New type name…").desired_width(160.0));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.add_conn_type_name)
+                        .hint_text("New type name…")
+                        .desired_width(160.0),
+                );
                 let mut add_c = Color32::from_rgb(
                     self.add_conn_type_color[0],
                     self.add_conn_type_color[1],
@@ -53,12 +56,19 @@ impl App {
                     let c = ct.color;
                     ui.colored_label(Color32::from_rgb(c[0], c[1], c[2]), "■");
                     if ui.selectable_label(is_sel, &ct.name).clicked() {
-                        self.conn_type_panel_sel.click(ct.id, ctrl, shift, &ordered_ids);
+                        self.conn_type_panel_sel
+                            .click(ct.id, ctrl, shift, &ordered_ids);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("🗑").clicked() { do_delete.push(ct.id); }
+                        if ui.small_button("🗑").clicked() {
+                            do_delete.push(ct.id);
+                        }
                         if ui.selectable_label(is_editing, "Edit").clicked() {
-                            if is_editing { self.conn_type_edit_id = None; } else { do_edit = Some(ct.id); }
+                            if is_editing {
+                                self.conn_type_edit_id = None;
+                            } else {
+                                do_edit = Some(ct.id);
+                            }
                         }
                     });
                 });
@@ -79,8 +89,12 @@ impl App {
                             self.conn_type_edit_color = [c32.r(), c32.g(), c32.b()];
                         });
                         ui.horizontal(|ui| {
-                            if ui.button("Save").clicked() { do_save = Some(ct.id); }
-                            if ui.button("Cancel").clicked() { self.conn_type_edit_id = None; }
+                            if ui.button("Save").clicked() {
+                                do_save = Some(ct.id);
+                            }
+                            if ui.button("Cancel").clicked() {
+                                self.conn_type_edit_id = None;
+                            }
                         });
                     });
                 }

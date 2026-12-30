@@ -11,10 +11,10 @@ pub mod store;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod plugins;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod web_entry;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod web_entry;
 
 // Re-exported from src/plugins/ — keeps all existing crate::plugin / crate::proxy / crate::workers paths working.
 #[cfg(not(target_arch = "wasm32"))]

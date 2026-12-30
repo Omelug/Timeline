@@ -1,11 +1,13 @@
+use super::picker::{
+    FormAction, create_cancel_buttons, pair_picker, sorted_event_choices, tag_editor,
+};
 use super::*;
-use super::picker::{create_cancel_buttons, pair_picker, sorted_event_choices, tag_editor, FormAction};
 use chrono::Timelike;
 
 fn axis_enabled_by_name(filter: &FilterState, name: &str) -> bool {
     match name {
-        "Star"           => filter.show_star_axis,
-        "Aukro Price"    => filter.show_price_axis,
+        "Star" => filter.show_star_axis,
+        "Aukro Price" => filter.show_price_axis,
         "Aukro Watchers" => filter.show_watchers_axis,
         _ => false,
     }
@@ -13,8 +15,8 @@ fn axis_enabled_by_name(filter: &FilterState, name: &str) -> bool {
 
 fn axis_set_enabled_by_name(filter: &mut FilterState, name: &str, enabled: bool) {
     match name {
-        "Star"           => filter.show_star_axis    = enabled,
-        "Aukro Price"    => filter.show_price_axis   = enabled,
+        "Star" => filter.show_star_axis = enabled,
+        "Aukro Price" => filter.show_price_axis = enabled,
         "Aukro Watchers" => filter.show_watchers_axis = enabled,
         _ => {}
     }
@@ -32,8 +34,12 @@ fn editor_action_buttons(
     do_delete: &mut Option<Uuid>,
 ) {
     ui.horizontal(|ui| {
-        if ui.button("Save").clicked() { *do_save = Some(id); }
-        if ui.button("🗑 Delete").clicked() { *do_delete = Some(id); }
+        if ui.button("Save").clicked() {
+            *do_save = Some(id);
+        }
+        if ui.button("🗑 Delete").clicked() {
+            *do_delete = Some(id);
+        }
     });
 }
 
@@ -500,8 +506,14 @@ impl App {
         // ── Apply deferred actions ─────────────────────────────────────────
         if do_create_event {
             let state = self.add_event.take().unwrap();
-            let time = state.use_time
-                .then(|| state.date.and_hms_opt(state.hour, state.minute, 0).map(|ndt| ndt.and_utc()))
+            let time = state
+                .use_time
+                .then(|| {
+                    state
+                        .date
+                        .and_hms_opt(state.hour, state.minute, 0)
+                        .map(|ndt| ndt.and_utc())
+                })
                 .flatten();
             self.create_event(state.name, state.description, time);
             self.add_event = Some(AddEvent::default());
@@ -523,7 +535,10 @@ impl App {
         if let Some(id) = do_save_event {
             let name = self.edit_name.clone();
             let desc = self.edit_desc.clone();
-            self.update_event(id, |ev| { ev.info.name = name; ev.info.description = desc; });
+            self.update_event(id, |ev| {
+                ev.info.name = name;
+                ev.info.description = desc;
+            });
         }
         if let Some(id) = do_save_conn {
             let name = self.edit_name.clone();
@@ -532,33 +547,52 @@ impl App {
             self.update_connection(id, |conn| {
                 conn.info.name = name;
                 conn.info.description = desc;
-                if let Some(t) = typ { conn.connection_type = t; }
+                if let Some(t) = typ {
+                    conn.connection_type = t;
+                }
             });
         }
         if let Some((eid, tag_name)) = do_add_tag_event {
             let tid = self.find_or_create_tag(&tag_name);
             if tid != Uuid::nil() {
-                self.update_event(eid, |ev| { ev.info.tags.insert(tid); });
+                self.update_event(eid, |ev| {
+                    ev.info.tags.insert(tid);
+                });
             }
         }
         if let Some((cid, tag_name)) = do_add_tag_conn {
             let tid = self.find_or_create_tag(&tag_name);
             if tid != Uuid::nil() {
-                self.update_connection(cid, |conn| { conn.info.tags.insert(tid); });
+                self.update_connection(cid, |conn| {
+                    conn.info.tags.insert(tid);
+                });
             }
         }
         if let Some((eid, sid)) = do_add_source_to_event {
-            self.update_event(eid, |ev| { ev.sources.insert(sid); });
+            self.update_event(eid, |ev| {
+                ev.sources.insert(sid);
+            });
         }
-        if let Some(id) = do_delete_event { self.delete_event_id(id); }
-        if let Some(id) = do_delete_conn  { self.delete_connection_id(id); }
-        if do_delete_multi { self.delete_selected(); }
+        if let Some(id) = do_delete_event {
+            self.delete_event_id(id);
+        }
+        if let Some(id) = do_delete_conn {
+            self.delete_connection_id(id);
+        }
+        if do_delete_multi {
+            self.delete_selected();
+        }
     }
 
     fn show_event_editor(
-        &mut self, ui: &mut egui::Ui, ctx: &egui::Context, id: Uuid,
-        do_save: &mut Option<Uuid>, do_delete: &mut Option<Uuid>,
-        do_add_tag: &mut Option<(Uuid, String)>, do_add_source: &mut Option<(Uuid, Uuid)>,
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        id: Uuid,
+        do_save: &mut Option<Uuid>,
+        do_delete: &mut Option<Uuid>,
+        do_add_tag: &mut Option<(Uuid, String)>,
+        do_add_source: &mut Option<(Uuid, Uuid)>,
     ) {
         let e = self.events.iter().find(|e| e.info.id == id).cloned();
         if let Some(e) = e {
@@ -566,12 +600,18 @@ impl App {
             ui.separator();
             ui.label("Name:");
             ui.text_edit_singleline(&mut self.edit_name);
-            egui::CollapsingHeader::new("📝 Description").default_open(false).show(ui, |ui| {
-                ui.text_edit_multiline(&mut self.edit_desc);
-            });
+            egui::CollapsingHeader::new("📝 Description")
+                .default_open(false)
+                .show(ui, |ui| {
+                    ui.text_edit_multiline(&mut self.edit_desc);
+                });
             let no_input_focus = ctx.memory(|m| m.focused().is_none());
-            if no_input_focus && ctx.input(|i| self.keybinds.save.matches(i))   { *do_save = Some(id); }
-            if no_input_focus && ctx.input(|i| self.keybinds.delete.matches(i)) { *do_delete = Some(id); }
+            if no_input_focus && ctx.input(|i| self.keybinds.save.matches(i)) {
+                *do_save = Some(id);
+            }
+            if no_input_focus && ctx.input(|i| self.keybinds.delete.matches(i)) {
+                *do_delete = Some(id);
+            }
             editor_action_buttons(ui, id, do_save, do_delete);
             ui.separator();
 
@@ -580,11 +620,16 @@ impl App {
                 let all_srcs = self.sources.clone();
                 for sid in &src_ids {
                     ui.horizontal(|ui| {
-                        let sname = all_srcs.iter().find(|s| s.id == *sid)
-                            .map(|s| s.name.as_str()).unwrap_or("?");
+                        let sname = all_srcs
+                            .iter()
+                            .find(|s| s.id == *sid)
+                            .map(|s| s.name.as_str())
+                            .unwrap_or("?");
                         ui.label(sname);
                         if ui.small_button("-").clicked() {
-                            self.update_event(id, |ev| { ev.sources.remove(sid); });
+                            self.update_event(id, |ev| {
+                                ev.sources.remove(sid);
+                            });
                         }
                     });
                 }
@@ -612,18 +657,33 @@ impl App {
                 }
                 ui.horizontal(|ui| {
                     ui.add(DatePickerButton::new(&mut self.edit_date).id_salt("ev_date"));
-                    ui.add(egui::DragValue::new(&mut self.edit_hour).range(0u32..=23u32).suffix("h"));
+                    ui.add(
+                        egui::DragValue::new(&mut self.edit_hour)
+                            .range(0u32..=23u32)
+                            .suffix("h"),
+                    );
                     ui.label(":");
-                    ui.add(egui::DragValue::new(&mut self.edit_minute).range(0u32..=59u32).suffix("m"));
+                    ui.add(
+                        egui::DragValue::new(&mut self.edit_minute)
+                            .range(0u32..=59u32)
+                            .suffix("m"),
+                    );
                 });
                 ui.horizontal(|ui| {
                     if ui.button("Set time").clicked() {
-                        if let Some(ndt) = self.edit_date.and_hms_opt(self.edit_hour, self.edit_minute, 0) {
-                            self.update_event(id, |ev| { ev.time = Some(ndt.and_utc()); });
+                        if let Some(ndt) =
+                            self.edit_date
+                                .and_hms_opt(self.edit_hour, self.edit_minute, 0)
+                        {
+                            self.update_event(id, |ev| {
+                                ev.time = Some(ndt.and_utc());
+                            });
                         }
                     }
                     if e.time.is_some() && ui.button("Clear").clicked() {
-                        self.update_event(id, |ev| { ev.time = None; });
+                        self.update_event(id, |ev| {
+                            ev.time = None;
+                        });
                     }
                 });
             });
@@ -635,9 +695,17 @@ impl App {
                 let after_ids: Vec<Uuid> = e.after.iter().copied().collect();
                 for aid in &after_ids {
                     ui.horizontal(|ui| {
-                        let name = all_other.iter().find(|(i, _)| i == aid).map(|(_, n)| n.as_str()).unwrap_or("?");
+                        let name = all_other
+                            .iter()
+                            .find(|(i, _)| i == aid)
+                            .map(|(_, n)| n.as_str())
+                            .unwrap_or("?");
                         ui.label(name);
-                        if ui.small_button("-").clicked() { self.update_event(id, |ev| { ev.after.remove(aid); }); }
+                        if ui.small_button("-").clicked() {
+                            self.update_event(id, |ev| {
+                                ev.after.remove(aid);
+                            });
+                        }
                     });
                 }
                 {
@@ -655,7 +723,9 @@ impl App {
                         80.0,
                         &candidates,
                     ) {
-                        self.update_event(id, |ev| { ev.after.insert(eid); });
+                        self.update_event(id, |ev| {
+                            ev.after.insert(eid);
+                        });
                     }
                 }
 
@@ -664,9 +734,17 @@ impl App {
                 let before_ids: Vec<Uuid> = e.before.iter().copied().collect();
                 for bid in &before_ids {
                     ui.horizontal(|ui| {
-                        let name = all_other.iter().find(|(i, _)| i == bid).map(|(_, n)| n.as_str()).unwrap_or("?");
+                        let name = all_other
+                            .iter()
+                            .find(|(i, _)| i == bid)
+                            .map(|(_, n)| n.as_str())
+                            .unwrap_or("?");
                         ui.label(name);
-                        if ui.small_button("-").clicked() { self.update_event(id, |ev| { ev.before.remove(bid); }); }
+                        if ui.small_button("-").clicked() {
+                            self.update_event(id, |ev| {
+                                ev.before.remove(bid);
+                            });
+                        }
                     });
                 }
                 {
@@ -684,7 +762,9 @@ impl App {
                         80.0,
                         &candidates,
                     ) {
-                        self.update_event(id, |ev| { ev.before.insert(eid); });
+                        self.update_event(id, |ev| {
+                            ev.before.insert(eid);
+                        });
                     }
                 }
             });
@@ -700,7 +780,9 @@ impl App {
                     "tag_suggest_ev",
                 );
                 if let Some(tid) = res.remove {
-                    self.update_event(id, |ev| { ev.info.tags.remove(&tid); });
+                    self.update_event(id, |ev| {
+                        ev.info.tags.remove(&tid);
+                    });
                 }
                 if let Some(chosen) = res.add {
                     *do_add_tag = Some((id, chosen));
@@ -715,8 +797,12 @@ impl App {
     }
 
     fn show_connection_editor(
-        &mut self, ui: &mut egui::Ui, ctx: &egui::Context, id: Uuid,
-        do_save: &mut Option<Uuid>, do_delete: &mut Option<Uuid>,
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        id: Uuid,
+        do_save: &mut Option<Uuid>,
+        do_delete: &mut Option<Uuid>,
         do_add_tag: &mut Option<(Uuid, String)>,
     ) {
         let c = self.connections.iter().find(|c| c.info.id == id).cloned();
@@ -729,16 +815,23 @@ impl App {
             let conn_types = self.conn_types.clone();
             for ct in &conn_types {
                 let r = ui.selectable_label(self.edit_conn_type == Some(ct.id), &ct.name);
-                if r.clicked() || (r.has_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter))) {
+                if r.clicked() || (r.has_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter)))
+                {
                     self.edit_conn_type = Some(ct.id);
                 }
             }
-            egui::CollapsingHeader::new("📝 Description").default_open(false).show(ui, |ui| {
-                ui.text_edit_multiline(&mut self.edit_desc);
-            });
+            egui::CollapsingHeader::new("📝 Description")
+                .default_open(false)
+                .show(ui, |ui| {
+                    ui.text_edit_multiline(&mut self.edit_desc);
+                });
             let no_input_focus = ctx.memory(|m| m.focused().is_none());
-            if no_input_focus && ctx.input(|i| self.keybinds.save.matches(i))   { *do_save = Some(id); }
-            if no_input_focus && ctx.input(|i| self.keybinds.delete.matches(i)) { *do_delete = Some(id); }
+            if no_input_focus && ctx.input(|i| self.keybinds.save.matches(i)) {
+                *do_save = Some(id);
+            }
+            if no_input_focus && ctx.input(|i| self.keybinds.delete.matches(i)) {
+                *do_delete = Some(id);
+            }
             editor_action_buttons(ui, id, do_save, do_delete);
 
             ui.separator();
@@ -753,10 +846,16 @@ impl App {
             ev_ids.sort_by_key(|id| order.get(id).copied().unwrap_or(usize::MAX));
             for eid in &ev_ids {
                 ui.horizontal(|ui| {
-                    let ename = all_events.iter().find(|(i, _)| i == eid).map(|(_, n)| n.as_str()).unwrap_or("?");
+                    let ename = all_events
+                        .iter()
+                        .find(|(i, _)| i == eid)
+                        .map(|(_, n)| n.as_str())
+                        .unwrap_or("?");
                     ui.label(ename);
                     if ui.small_button("-").clicked() {
-                        self.update_connection(id, |conn| { conn.events.remove(eid); });
+                        self.update_connection(id, |conn| {
+                            conn.events.remove(eid);
+                        });
                     }
                 });
             }
@@ -775,7 +874,9 @@ impl App {
                     120.0,
                     &candidates,
                 ) {
-                    self.update_connection(id, |conn| { conn.events.insert(eid); });
+                    self.update_connection(id, |conn| {
+                        conn.events.insert(eid);
+                    });
                 }
             }
 
@@ -790,7 +891,9 @@ impl App {
                     "tag_suggest_conn",
                 );
                 if let Some(tid) = res.remove {
-                    self.update_connection(id, |conn| { conn.info.tags.remove(&tid); });
+                    self.update_connection(id, |conn| {
+                        conn.info.tags.remove(&tid);
+                    });
                 }
                 if let Some(chosen) = res.add {
                     *do_add_tag = Some((id, chosen));
@@ -804,18 +907,22 @@ impl App {
         }
     }
 
-
     fn show_markdown_with_links(&mut self, ui: &mut egui::Ui, desc: &str) {
         // Toggle search bar with Ctrl+F
         if ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::F)) {
             self.desc_search_open = !self.desc_search_open;
-            if !self.desc_search_open { self.desc_search.clear(); }
+            if !self.desc_search_open {
+                self.desc_search.clear();
+            }
         }
 
         if self.desc_search_open {
             ui.horizontal(|ui| {
-                let te = ui.add(egui::TextEdit::singleline(&mut self.desc_search)
-                    .hint_text("search…").desired_width(160.0));
+                let te = ui.add(
+                    egui::TextEdit::singleline(&mut self.desc_search)
+                        .hint_text("search…")
+                        .desired_width(160.0),
+                );
                 if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     self.desc_search_open = false;
                     self.desc_search.clear();
@@ -830,25 +937,32 @@ impl App {
                     if count == 0 {
                         ui.colored_label(Color32::RED, "no match");
                     } else {
-                        ui.label(format!("{count} match{}", if count == 1 { "" } else { "es" }));
+                        ui.label(format!(
+                            "{count} match{}",
+                            if count == 1 { "" } else { "es" }
+                        ));
                     }
                 }
             });
             if !self.desc_search.is_empty() {
                 let q = self.desc_search.to_lowercase();
-                let snippets: Vec<&str> = desc.lines()
+                let snippets: Vec<&str> = desc
+                    .lines()
                     .filter(|l| l.to_lowercase().contains(q.as_str()))
                     .collect();
                 if !snippets.is_empty() {
                     let avail_w = ui.available_width().max(0.0);
-                    ScrollArea::vertical().max_height(120.0).id_salt("desc_search_results").show(ui, |ui| {
-                        ui.scope(|ui| {
-                            ui.set_max_width(avail_w);
-                            for line in snippets {
-                                ui.label(egui::RichText::new(line).small().weak());
-                            }
+                    ScrollArea::vertical()
+                        .max_height(120.0)
+                        .id_salt("desc_search_results")
+                        .show(ui, |ui| {
+                            ui.scope(|ui| {
+                                ui.set_max_width(avail_w);
+                                for line in snippets {
+                                    ui.label(egui::RichText::new(line).small().weak());
+                                }
+                            });
                         });
-                    });
                 }
             }
             ui.separator();
@@ -864,8 +978,16 @@ impl App {
                     let text = cap[1].to_string();
                     let target = cap[3].to_string();
                     match &cap[2] {
-                        "event" => { if ui.link(&text).clicked() { nav_event = Some(target); } }
-                        "tag"   => { if ui.link(format!("#{text}")).clicked() { nav_tag = Some(target); } }
+                        "event" => {
+                            if ui.link(&text).clicked() {
+                                nav_event = Some(target);
+                            }
+                        }
+                        "tag" => {
+                            if ui.link(format!("#{text}")).clicked() {
+                                nav_tag = Some(target);
+                            }
+                        }
                         _ => {}
                     }
                 }

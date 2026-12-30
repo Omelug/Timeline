@@ -1,4 +1,4 @@
-use egui::{vec2, Pos2, RawInput, Rect};
+use egui::{Pos2, RawInput, Rect, vec2};
 
 use super::{cleanup, temp_app};
 use chrono::DateTime;
@@ -21,8 +21,7 @@ fn timeline_panel_rebuilds_cache_after_events_change() {
     run_timeline_frame(&mut app, &ctx);
     assert_eq!(app.timeline_cache_event_indices.len(), 1);
     assert_eq!(
-        app.timeline_cache_version,
-        app.data_version,
+        app.timeline_cache_version, app.data_version,
         "cache version should track data version"
     );
 

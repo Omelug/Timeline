@@ -1,18 +1,32 @@
 pub mod scenarios;
 pub(super) mod test_panel;
 
-#[cfg(test)] mod events;
-#[cfg(test)] mod connections;
-#[cfg(test)] mod ordering;
-#[cfg(test)] mod tags;
-#[cfg(test)] mod right_panel;
-#[cfg(test)] mod description_search;
-#[cfg(test)] mod sources;
-#[cfg(test)] mod selection;
-#[cfg(test)] mod imports;
-#[cfg(test)] mod timeline;
-#[cfg(test)] mod run_scenarios;
-#[cfg(test)] mod web_snapshot;
+#[cfg(test)]
+mod connections;
+#[cfg(test)]
+mod description_search;
+#[cfg(test)]
+mod events;
+#[cfg(test)]
+mod imports;
+#[cfg(test)]
+mod ordering;
+#[cfg(test)]
+mod right_panel;
+#[cfg(test)]
+mod run_scenarios;
+#[cfg(test)]
+mod selection;
+#[cfg(test)]
+mod sources;
+#[cfg(test)]
+mod tags;
+#[cfg(test)]
+mod timeline;
+#[cfg(test)]
+mod view_plugins;
+#[cfg(test)]
+mod web_snapshot;
 
 #[cfg(test)]
 pub(super) fn temp_app() -> (super::App, std::path::PathBuf) {
@@ -22,4 +36,6 @@ pub(super) fn temp_app() -> (super::App, std::path::PathBuf) {
 }
 
 #[cfg(test)]
-pub(super) fn cleanup(dir: std::path::PathBuf) { std::fs::remove_dir_all(dir).ok(); }
+pub(super) fn cleanup(dir: std::path::PathBuf) {
+    std::fs::remove_dir_all(dir).ok();
+}

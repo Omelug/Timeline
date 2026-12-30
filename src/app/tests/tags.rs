@@ -20,7 +20,12 @@ fn tag(name: &str, prefix: Vec<Uuid>, order: u32) -> TagDoc {
 fn manual_tag_creation_assigns_increasing_order() {
     let (mut app, dir) = temp_app();
     let child = app.find_or_create_tag("colors::red");
-    let root_order = app.tags.iter().find(|t| t.id != child && t.name == "colors").unwrap().order;
+    let root_order = app
+        .tags
+        .iter()
+        .find(|t| t.id != child && t.name == "colors")
+        .unwrap()
+        .order;
     let red_order = app.tags.iter().find(|t| t.id == child).unwrap().order;
     let other = app.find_or_create_tag("misc");
 
@@ -45,10 +50,7 @@ fn plugin_import_creates_tags_without_ordering() {
         events: vec![EventImport {
             name: "Samsung Galaxy S24".into(),
             time: None,
-            tags: vec![
-                "gsmarena::samsung".into(),
-                "gsmarena::network::5G".into(),
-            ],
+            tags: vec!["gsmarena::samsung".into(), "gsmarena::network::5G".into()],
             description: String::new(),
         }],
         connections: vec![],
@@ -57,7 +59,11 @@ fn plugin_import_creates_tags_without_ordering() {
     assert_eq!(added, 1);
 
     // Every tag created by the import (including the plugin source tag) stays unordered.
-    for path in ["plugin::gsmarena_api", "gsmarena::samsung", "gsmarena::network::5G"] {
+    for path in [
+        "plugin::gsmarena_api",
+        "gsmarena::samsung",
+        "gsmarena::network::5G",
+    ] {
         let parts: Vec<&str> = path.split("::").collect();
         let prefix_names = &parts[..parts.len() - 1];
         let mut prefix: Vec<Uuid> = Vec::new();
@@ -78,7 +84,10 @@ fn plugin_import_creates_tags_without_ordering() {
         assert_eq!(tag.order, 0, "imported tag {path} should be unordered");
     }
     // Existing manually ordered tags keep their order.
-    assert_eq!(app.tags.iter().find(|t| t.id == existing).unwrap().order, existing_order);
+    assert_eq!(
+        app.tags.iter().find(|t| t.id == existing).unwrap().order,
+        existing_order
+    );
     cleanup(dir);
 }
 
@@ -328,7 +337,10 @@ fn list_view_style_and_delete_buttons_work() {
 
     let remaining: HashSet<Uuid> = ui.app.tags.iter().map(|t| t.id).collect();
     assert!(remaining.contains(&root));
-    assert!(!remaining.contains(&child), "nested child should be deleted");
+    assert!(
+        !remaining.contains(&child),
+        "nested child should be deleted"
+    );
     cleanup(dir);
 }
 

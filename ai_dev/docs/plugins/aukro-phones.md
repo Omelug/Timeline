@@ -67,13 +67,45 @@ Tag paths emitted per listing:
 | `auction::ending_today` | end_time < now + 24h |
 | `auction::ending_this_week` | end_time < now + 7 days |
 | `aukro::finished` | auction end_time is in the past (set on re-import after scan marks it finished) |
+| `aukro::watchers::N` | watchers count from API response (integer N) |
+| `aukro::bids::N` | bidder/bid count from API response (integer N) |
 
 The `plugin::aukro_phones` tag is added automatically by the import pipeline (via `apply_import`'s `plugin_id` parameter), not by the worker itself.
 
+### Watchers and bidder data
+
+The category search response (`searchItemsCommon`) includes engagement data in each offer's JSON:
+
+| JSON field | Stored as | Tag |
+|-----------|-----------|-----|
+| `watchersCount` | `Listing.watchers: Option<i64>` | `aukro::watchers::N` |
+| `biddersCount` / `bidderCount` | `Listing.bidders: Option<i64>` | `aukro::bids::N` |
+| `biddingPrice.amount` | `Listing.highest_bid: Option<i64>` | (description only) |
+
+Both `biddersCount` and `bidderCount` are tried (API uses both spellings). Fields are stored in the SQLite `listings` table (columns added via `ALTER TABLE ... ADD COLUMN` migration, errors from existing columns are silently ignored). They are populated during each hourly/full scan without extra HTTP requests.
+
 ## Canvas decorations
 
-`AurkoPhonesPlugin` implements `event_decorations()`: when `ev.time < now` (auction already ended), returns `EventDecoration::Strikethrough { color: rgba(200,80,80,180) }`. The canvas draws a red strikethrough line through the event's circle node. No DB query needed — the event's timestamp is the auction end time.
+`AurkoPhonesPlugin` implements `event_decorations()`: when `ev.time < now` (auction already ended), returns `EventDecoration::Strikethrough { color: rgba(200,80,80,180) }`. The canvas draws a red strikethrough line through the event's circle node.
+
+It also implements `node_style()` for time-dependent visual cues:
+
+| Condition | Effect |
+|-----------|--------|
+| `ev.time < now` (auction ended) | Red fill `rgb(180,60,60)` |
+| Bidder count ≥ 5 | `radius_scale: 1.2` (20% larger circle) |
+
+Bid count is parsed from the event's markdown description field (`**Příhozy:** N`). No DB query is needed — the event timestamp and description are available in `EventDoc`.
 
 ## Event description
 
-`listing_description()` in `worker.rs` builds the event's markdown description. After the main listing details it appends a **Doprava** section listing available shipping methods sorted cheapest-first (from `Listing.shipping: Vec<(String, i64)>` populated by `parse_shipping()` in `client.rs`, which tries multiple possible API field names: `deliveryMethods`, `postageOptions`, `deliveries`, `shipping`, `postage`).
+`listing_description()` in `worker.rs` builds the event's markdown description with these sections:
+
+- **Základní informace** — price, condition, end time.
+- **Sledující / Příhozy / Nejvyšší nabídka** — engagement data (omitted if not available):
+  - `**Sledující:** N` — number of watchers.
+  - `**Příhozy:** N` — number of bids/bidders.
+  - `**Nejvyšší nabídka:** N Kč` — current highest bid.
+- **Doprava** — shipping methods sorted cheapest-first (from `Listing.shipping: Vec<(String, i64)>` populated by `parse_shipping()` in `client.rs`, which tries multiple possible API field names: `deliveryMethods`, `postageOptions`, `deliveries`, `shipping`, `postage`).
+
+The price axis plugin (`aukro_price_axis`) parses **Aktuální cena** and the cheapest **Doprava** entry from this description to compute a total. The watchers axis plugin (`aukro_watchers_axis`) parses **Sledující** and **Příhozy** similarly.

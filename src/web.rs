@@ -1,5 +1,5 @@
-use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
+use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{HtmlCanvasElement, Response};
 
@@ -31,16 +31,21 @@ async fn fetch_snapshot() -> Result<ProjectSnapshot, String> {
         .dyn_into()
         .map_err(|_| "invalid fetch response".to_string())?;
     if !resp.ok() {
-        return Err(format!("failed to fetch data.json (HTTP {})", resp.status()));
+        return Err(format!(
+            "failed to fetch data.json (HTTP {})",
+            resp.status()
+        ));
     }
-    let text_value = JsFuture::from(resp.text().map_err(|_| "failed to read data.json".to_string())?)
-        .await
-        .map_err(|_| "failed to read data.json".to_string())?;
+    let text_value = JsFuture::from(
+        resp.text()
+            .map_err(|_| "failed to read data.json".to_string())?,
+    )
+    .await
+    .map_err(|_| "failed to read data.json".to_string())?;
     let text = text_value
         .as_string()
         .ok_or_else(|| "data.json is not text".to_string())?;
-    serde_json::from_str::<ProjectSnapshot>(&text)
-        .map_err(|e| format!("invalid data.json: {e}"))
+    serde_json::from_str::<ProjectSnapshot>(&text).map_err(|e| format!("invalid data.json: {e}"))
 }
 
 #[wasm_bindgen(start)]

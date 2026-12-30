@@ -6,30 +6,45 @@ use std::path::Path;
 pub struct SpecRule {
     pub category: String,
     pub key: Option<String>,
-    #[serde(default)] pub try_keys: Vec<String>,
+    #[serde(default)]
+    pub try_keys: Vec<String>,
     pub tag_prefix: String,
     pub mode: String,
     // contains_any
-    #[serde(default)] pub values: Vec<String>,
-    #[serde(default)] pub replace: Vec<Vec<String>>,
+    #[serde(default)]
+    pub values: Vec<String>,
+    #[serde(default)]
+    pub replace: Vec<Vec<String>>,
     // regex
-    #[serde(default)] pub pattern: String,
-    #[serde(default)] pub suffix: String,
-    #[serde(default)] pub strip_chars: String,
-    #[serde(default)] pub first_variant: bool,
+    #[serde(default)]
+    pub pattern: String,
+    #[serde(default)]
+    pub suffix: String,
+    #[serde(default)]
+    pub strip_chars: String,
+    #[serde(default)]
+    pub first_variant: bool,
     // first_words / keyword_split / keyword_prefix
-    #[serde(default = "two")] pub n: usize,
-    #[serde(default = "underscore")] pub sep: String,
-    #[serde(default)] pub keywords: Vec<String>,
+    #[serde(default = "two")]
+    pub n: usize,
+    #[serde(default = "underscore")]
+    pub sep: String,
+    #[serde(default)]
+    pub keywords: Vec<String>,
     pub stop_at: Option<String>,
 }
 
-fn two() -> usize { 2 }
-fn underscore() -> String { "_".into() }
+fn two() -> usize {
+    2
+}
+fn underscore() -> String {
+    "_".into()
+}
 
 #[derive(Deserialize, Debug, Default)]
 pub struct SpecMap {
-    #[serde(default)] pub rules: Vec<SpecRule>,
+    #[serde(default)]
+    pub rules: Vec<SpecRule>,
 }
 
 impl SpecMap {
@@ -38,16 +53,23 @@ impl SpecMap {
     pub fn load(project_path: &Path, plugin_id: &str, default_toml: &str) -> Self {
         let path = project_path.join(format!("{plugin_id}_spec_map.toml"));
         if let Ok(s) = std::fs::read_to_string(&path) {
-            if let Ok(m) = toml::from_str(&s) { return m; }
+            if let Ok(m) = toml::from_str(&s) {
+                return m;
+            }
         }
         toml::from_str(default_toml).expect("embedded spec_map.toml is invalid")
     }
 }
 
-pub fn apply_rules(rules: &[SpecRule], specs: &HashMap<String, HashMap<String, String>>) -> Vec<String> {
+pub fn apply_rules(
+    rules: &[SpecRule],
+    specs: &HashMap<String, HashMap<String, String>>,
+) -> Vec<String> {
     let mut tags = Vec::new();
     for rule in rules {
-        let Some(cat) = specs.get(&rule.category) else { continue };
+        let Some(cat) = specs.get(&rule.category) else {
+            continue;
+        };
 
         if rule.mode == "block" {
             for (k, v) in cat {
@@ -61,20 +83,30 @@ pub fn apply_rules(rules: &[SpecRule], specs: &HashMap<String, HashMap<String, S
         }
 
         let value: &str = if !rule.try_keys.is_empty() {
-            match rule.try_keys.iter().find_map(|k| cat.get(k.as_str())).map(String::as_str) {
-                Some(v) => v, None => continue,
+            match rule
+                .try_keys
+                .iter()
+                .find_map(|k| cat.get(k.as_str()))
+                .map(String::as_str)
+            {
+                Some(v) => v,
+                None => continue,
             }
         } else if let Some(key) = &rule.key {
             match cat.get(key.as_str()).map(String::as_str) {
-                Some(v) => v, None => continue,
+                Some(v) => v,
+                None => continue,
             }
         } else {
             match cat.values().next().map(String::as_str) {
-                Some(v) => v, None => continue,
+                Some(v) => v,
+                None => continue,
             }
         };
 
-        if value.is_empty() { continue; }
+        if value.is_empty() {
+            continue;
+        }
         apply_extract(rule, value, &mut tags);
     }
     tags
@@ -88,39 +120,58 @@ fn apply_extract(rule: &SpecRule, value: &str, tags: &mut Vec<String>) {
                 if value.contains(v.as_str()) {
                     let mut token = v.clone();
                     for rep in &rule.replace {
-                        if rep.len() >= 2 { token = token.replace(&rep[0], &rep[1]); }
+                        if rep.len() >= 2 {
+                            token = token.replace(&rep[0], &rep[1]);
+                        }
                     }
                     tags.push(format!("{prefix}::{token}"));
                 }
             }
         }
         "regex" => {
-            let text = if rule.first_variant { value.split(',').next().unwrap_or(value) } else { value };
+            let text = if rule.first_variant {
+                value.split(',').next().unwrap_or(value)
+            } else {
+                value
+            };
             if let Ok(re) = regex::Regex::new(&rule.pattern) {
                 if let Some(cap) = re.captures(text) {
                     let mut m = cap[1].to_string();
-                    for c in rule.strip_chars.chars() { m = m.replace(c, ""); }
+                    for c in rule.strip_chars.chars() {
+                        m = m.replace(c, "");
+                    }
                     tags.push(format!("{prefix}::{m}{}", rule.suffix));
                 }
             }
         }
         "first_words" => {
-            let text = value.split(',').next().unwrap_or(value)
-                .split('(').next().unwrap_or(value)
+            let text = value
+                .split(',')
+                .next()
+                .unwrap_or(value)
+                .split('(')
+                .next()
+                .unwrap_or(value)
                 .trim();
             let words: Vec<&str> = text.split_whitespace().take(rule.n).collect();
             let result = words.join(&rule.sep);
-            if !result.is_empty() { tags.push(format!("{prefix}::{result}")); }
+            if !result.is_empty() {
+                tags.push(format!("{prefix}::{result}"));
+            }
         }
         "keyword_prefix" => {
             for kw in &rule.keywords {
                 if let Some(pos) = value.find(kw.as_str()) {
                     let part = &value[pos..];
-                    let end = rule.stop_at.as_ref()
+                    let end = rule
+                        .stop_at
+                        .as_ref()
                         .and_then(|s| part.find(s.as_str()))
                         .unwrap_or(part.len());
                     let result = part[..end].trim().replace(' ', &rule.sep);
-                    if !result.is_empty() { tags.push(format!("{prefix}::{result}")); }
+                    if !result.is_empty() {
+                        tags.push(format!("{prefix}::{result}"));
+                    }
                     break;
                 }
             }
@@ -130,7 +181,9 @@ fn apply_extract(rule: &SpecRule, value: &str, tags: &mut Vec<String>) {
             for kw in &rule.keywords {
                 if let Some(pos) = value.find(kw.as_str()) {
                     let part = &value[pos..];
-                    let end = rule.stop_at.as_ref()
+                    let end = rule
+                        .stop_at
+                        .as_ref()
                         .and_then(|s| part.find(s.as_str()))
                         .unwrap_or(part.len());
                     let full = part[..end].trim();
@@ -160,7 +213,9 @@ fn apply_extract(rule: &SpecRule, value: &str, tags: &mut Vec<String>) {
                     let n = &cap[1];
                     let is_ram = text.starts_with(&format!("{n}GB RAM"))
                         || text.starts_with(&format!("{n} GB RAM"));
-                    if !is_ram { tags.push(format!("{prefix}::{n}GB")); }
+                    if !is_ram {
+                        tags.push(format!("{prefix}::{n}GB"));
+                    }
                 }
             }
         }
@@ -173,16 +228,30 @@ pub fn sanitize(s: &str) -> String {
     s.trim()
         .chars()
         .map(|c| if c.is_alphanumeric() { c } else { '_' })
-        .filter(|&c| { let keep = c != '_' || prev != '_'; prev = c; keep })
+        .filter(|&c| {
+            let keep = c != '_' || prev != '_';
+            prev = c;
+            keep
+        })
         .collect::<String>()
         .trim_matches('_')
         .to_string()
 }
 
 const CATEGORY_ORDER: &[&str] = &[
-    "Network", "Launch", "Body", "Display", "Platform",
-    "Memory", "Main Camera", "Selfie camera", "Sound", "Comms",
-    "Features", "Battery", "Misc",
+    "Network",
+    "Launch",
+    "Body",
+    "Display",
+    "Platform",
+    "Memory",
+    "Main Camera",
+    "Selfie camera",
+    "Sound",
+    "Comms",
+    "Features",
+    "Battery",
+    "Misc",
 ];
 
 pub fn specs_to_description(specs: &HashMap<String, HashMap<String, String>>, url: &str) -> String {
@@ -195,7 +264,10 @@ pub fn specs_to_description(specs: &HashMap<String, HashMap<String, String>>, ur
             done.insert(cat);
         }
     }
-    let mut rest: Vec<_> = specs.keys().filter(|k| !done.contains(k.as_str())).collect();
+    let mut rest: Vec<_> = specs
+        .keys()
+        .filter(|k| !done.contains(k.as_str()))
+        .collect();
     rest.sort();
     for cat in rest {
         write_cat(&mut md, cat, &specs[cat]);

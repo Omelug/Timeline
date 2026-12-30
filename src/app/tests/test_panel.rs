@@ -4,7 +4,11 @@ use super::scenarios::ALL as SCENARIOS;
 fn visible_indices() -> Vec<usize> {
     std::env::var("TIMELINE_TEST_SCENARIOS")
         .ok()
-        .map(|v| v.split(',').filter_map(|s| s.trim().parse::<usize>().ok()).collect())
+        .map(|v| {
+            v.split(',')
+                .filter_map(|s| s.trim().parse::<usize>().ok())
+                .collect()
+        })
         .unwrap_or_else(|| (0..SCENARIOS.len()).collect())
 }
 
@@ -31,7 +35,11 @@ impl App {
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("✕").on_hover_text("Close and restore project").clicked() {
+                        if ui
+                            .button("✕")
+                            .on_hover_text("Close and restore project")
+                            .clicked()
+                        {
                             do_close = true;
                         }
                     });
@@ -50,39 +58,57 @@ impl App {
                 let has_failure = results.iter().any(|r| matches!(r, Some(Err(_))));
 
                 // ── Step list ─────────────────────────────────────────────────
-                ScrollArea::vertical().max_height(220.0).id_salt("test_steps").show(ui, |ui| {
-                    for (i, step) in scenario.steps.iter().enumerate() {
-                        let (icon, color) = match results.get(i).and_then(|r| r.as_ref()) {
-                            Some(Ok(())) => ("✓", Color32::from_rgb(80, 200, 80)),
-                            Some(Err(_)) => ("✗", Color32::from_rgb(220, 60, 60)),
-                            None if i == step_idx => ("▶", Color32::from_rgb(200, 180, 80)),
-                            None => ("○", ui.visuals().weak_text_color()),
-                        };
-                        ui.label(egui::RichText::new(format!("{icon}  {}", step.label)).color(color));
-                        if let Some(Some(Err(msg))) = results.get(i) {
-                            ui.indent("err", |ui| {
-                                ui.label(egui::RichText::new(msg).small()
-                                    .color(Color32::from_rgb(220, 60, 60)));
-                            });
+                ScrollArea::vertical()
+                    .max_height(220.0)
+                    .id_salt("test_steps")
+                    .show(ui, |ui| {
+                        for (i, step) in scenario.steps.iter().enumerate() {
+                            let (icon, color) = match results.get(i).and_then(|r| r.as_ref()) {
+                                Some(Ok(())) => ("✓", Color32::from_rgb(80, 200, 80)),
+                                Some(Err(_)) => ("✗", Color32::from_rgb(220, 60, 60)),
+                                None if i == step_idx => ("▶", Color32::from_rgb(200, 180, 80)),
+                                None => ("○", ui.visuals().weak_text_color()),
+                            };
+                            ui.label(
+                                egui::RichText::new(format!("{icon}  {}", step.label)).color(color),
+                            );
+                            if let Some(Some(Err(msg))) = results.get(i) {
+                                ui.indent("err", |ui| {
+                                    ui.label(
+                                        egui::RichText::new(msg)
+                                            .small()
+                                            .color(Color32::from_rgb(220, 60, 60)),
+                                    );
+                                });
+                            }
                         }
-                    }
-                });
+                    });
 
                 ui.separator();
 
                 // ── Controls ──────────────────────────────────────────────────
                 ui.horizontal(|ui| {
                     if !done && !has_failure {
-                        if ui.button("Step ▶").clicked() { do_step = true; }
-                        if ui.button("Run All ▶▶").clicked() { do_run_all = true; }
+                        if ui.button("Step ▶").clicked() {
+                            do_step = true;
+                        }
+                        if ui.button("Run All ▶▶").clicked() {
+                            do_run_all = true;
+                        }
                     }
-                    if ui.button("Reset").clicked() { do_reset = true; }
-                    if ui.button("Close").clicked() { do_close = true; }
+                    if ui.button("Reset").clicked() {
+                        do_reset = true;
+                    }
+                    if ui.button("Close").clicked() {
+                        do_close = true;
+                    }
                 });
 
                 if done && !has_failure {
-                    ui.label(egui::RichText::new("All steps passed!")
-                        .color(Color32::from_rgb(80, 200, 80)));
+                    ui.label(
+                        egui::RichText::new("All steps passed!")
+                            .color(Color32::from_rgb(80, 200, 80)),
+                    );
                 }
             });
 
@@ -96,7 +122,11 @@ impl App {
             return;
         }
         if do_reset {
-            let idx = self.test_runner.as_ref().map(|r| r.scenario_idx).unwrap_or(0);
+            let idx = self
+                .test_runner
+                .as_ref()
+                .map(|r| r.scenario_idx)
+                .unwrap_or(0);
             self.open_test_scenario(idx); // re-creates fresh temp DB
             return;
         }
@@ -107,9 +137,11 @@ impl App {
             loop {
                 let should_continue = self.test_runner.as_ref().is_some_and(|r| {
                     r.step_idx < SCENARIOS[r.scenario_idx].steps.len()
-                    && !r.results.iter().any(|r| matches!(r, Some(Err(_))))
+                        && !r.results.iter().any(|r| matches!(r, Some(Err(_))))
                 });
-                if !should_continue { break; }
+                if !should_continue {
+                    break;
+                }
                 self.run_next_step();
             }
         }
