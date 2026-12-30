@@ -309,6 +309,10 @@ impl App {
                                             draft.compact_source_cols = !draft.compact_source_cols;
                                         }
                                     });
+                                    ui.horizontal(|ui| {
+                                        ui.toggle_value(&mut draft.show_yt_thumbnails, "🎬 YT Thumbnails")
+                                            .on_hover_text("Show YouTube video thumbnails inline in the canvas (vertical mode; increases row spacing to 90 px)");
+                                    });
                                 });
                             // ── Axis order (draggable list) ─────────────────
                             // Rendered after the indent closure so we can access

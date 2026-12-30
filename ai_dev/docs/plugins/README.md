@@ -10,6 +10,8 @@ Built-in plugin details are split into individual pages:
 View plugins (canvas UI injectors, no data import):
 
 - **Star plugin** (`plugins/star_plugin/mod.rs`) — per-row ★/✕ quick-action buttons that toggle `star`/`useless` tags
+- **Aukro Price axis** (`plugins/aukro_price_axis/mod.rs`) — shows `price+cheapest_shipping Kč` per event row; toggle `show_price_axis`
+- **Aukro Watchers axis** (`plugins/aukro_watchers_axis/mod.rs`) — shows 👁watchers/🔨bidders per event row; toggle `show_watchers_axis`
 
 ## Two plugin kinds
 
@@ -63,16 +65,64 @@ pub trait SourcePlugin: Send + Sync {
 }
 ```
 
-### EventDecoration
+### NodeStyle and event_decorations
+
+A source plugin can customize the visual appearance of its event circles via two complementary methods:
+
+**`node_style()`** — override the circle's fill color and/or radius:
 
 ```rust
-pub enum EventDecoration {
-    /// Horizontal strikethrough line drawn through the event's circle node.
-    Strikethrough { color: egui::Color32 },
+fn node_style(
+    &self,
+    _ev: &EventDoc,
+    _tags: &[TagDoc],
+    _now: DateTime<Utc>,
+) -> Option<NodeStyle> { None }
+
+pub struct NodeStyle {
+    pub fill: Option<egui::Color32>,  // None = use source color
+    pub radius_scale: f32,            // 1.0 = default radius
 }
 ```
 
-The canvas calls `event_decorations()` for every source attached to each visible event and applies all returned decorations. Example use: Aukro draws a red strikethrough for ended auctions (`ev.time < now`).
+**`event_decorations()`** — overlay effects drawn *on top of* the circle:
+
+```rust
+pub enum EventDecoration {
+    /// Horizontal strikethrough line through the circle.
+    Strikethrough { color: egui::Color32 },
+    /// Concentric border ring around the circle.
+    Ring { width: f32, color: egui::Color32 },
+    /// Small text/emoji drawn above the circle.
+    Icon { glyph: &'static str, color: egui::Color32 },
+}
+```
+
+Both are called per visible event frame. `node_style` is applied before `circle_filled`; decorations are drawn after. Priority: `is_sel` (white) > `is_conflict` (red) > `node_style.fill` > source color.
+
+**Aukro example:** ended auctions (`ev.time < now`) → red fill via `node_style`; auctions with 5+ bids → `radius_scale: 1.2`.
+
+**`decorate_global()`** — opt in to decorate **all** events, not just events from this plugin's source:
+
+```rust
+fn decorate_global(&self) -> bool { false }
+```
+
+When `true`, `event_decorations()`, `node_style()`, and `event_thumbnail_url()` are called for every visible event each frame, regardless of `ev.sources`. Use this for tag-driven styling.
+
+**`event_thumbnail_url()`** — return a thumbnail image URL for an event (canvas displays it as an inline image):
+
+```rust
+fn event_thumbnail_url(
+    &self,
+    _ev: &EventDoc,
+    _all_tags: &[TagDoc],
+) -> Option<String> { None }
+```
+
+Only called when `decorate_global()` returns `true`. `all_tags` is the full tag list; filter by `ev.info.tags` to find matches. The canvas fetches the image in a background thread, decodes it with the `image` crate, and renders it below the event label when `FilterState::show_yt_thumbnails` is on. Click on the thumbnail opens a URL derived from the event's tags.
+
+**YouTube example:** `YtCommentsPlugin` sets `decorate_global() -> true` and returns `https://img.youtube.com/vi/<id>/mqdefault.jpg` for events tagged `youtube::video::<id>`.
 
 - `PluginCtx<'a>` provides `workers: &WorkerRegistry`,
   `project_path: &Path`, and `import_queue: &ImportQueue`.
@@ -104,7 +154,8 @@ pub struct ViewDrawCtx<'a> {
     pub tags: &'a [TagDoc],
     pub node_pos: egui::Pos2,  // centre of the event's circle
     pub node_r: f32,           // radius of the event's circle
-    pub axis_x: f32,           // left edge of this plugin's reserved column
+    pub axis_x: f32,           // left edge of this plugin's reserved column (0 = disabled)
+    pub axis_w: f32,           // width of this plugin's reserved column
     pub click: Option<egui::Pos2>,  // primary-click position this frame, if any
 }
 

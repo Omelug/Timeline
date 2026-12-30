@@ -149,6 +149,34 @@ Right panel contents depend on state, in priority order:
    - Markdown Preview.
 7. **No selection** hint.
 
+#### View panel — axis toggles and event list
+
+The right panel's **Views** mode includes axis toggles (rendered in `right_panel.rs`):
+
+| Toggle | FilterState field | Plugin |
+|--------|-------------------|--------|
+| ⭐ Star axis | `show_star_axis` | `star_plugin` |
+| 💰 Price axis | `show_price_axis` | `aukro_price_axis` |
+| 👁 Watchers axis | `show_watchers_axis` | `aukro_watchers_axis` |
+| 🎬 YT Thumbnails | `show_yt_thumbnails` | `yt_comments` (global decorator) |
+| 📋 Event list | `show_event_list` | (built-in, not a view plugin) |
+
+Each toggle writes directly to `self.filter` after the draft is confirmed (no debounce). `layout_changed_vs` includes all flags so layout rebuilds when any is toggled.
+
+**YT Thumbnails toggle:** when enabled, the canvas row step increases from 34 px to 90 px, and events tagged `youtube::video::<id>` display a 99×56 px thumbnail below their label. Thumbnails are fetched from `img.youtube.com` in a background thread (`fetch_thumbnail_bytes` in `canvas.rs`), decoded as JPEG via the `image` crate, and cached in `App::thumbnail_handles` (main thread) / `App::thumbnail_pending` (shared with fetch threads). Clicking a thumbnail opens `https://youtube.com/watch?v=<id>` in a new browser tab. Only works in vertical mode.
+
+**Event list** (`render_event_list` in `right_panel.rs`):
+
+Renders a reorderable list of all visible timeline events (same filter as the canvas). Events appear sorted by time (newest first), with timeless events appended alphabetically. Each row shows a drag handle (`⠿`) and the event name (truncated to 24 chars with `…`).
+
+Drag semantics:
+- Dragging a row to a new position calls `apply_list_reorder(ordered_ids, src_idx, dst_idx)`.
+- If `src == dst` or the effective position is unchanged, the call is a no-op.
+- Otherwise the moved event's intra-list ordering edges (before/after entries that point to other events in this list) are cleared, then `moved.before` is set to `{successor_id}` and `successor.after` gains `moved_id`. This creates a DAG constraint that the canvas will respect on the next layout rebuild.
+- No cycle detection is performed; the topological sort silently handles cycles by leaving conflicting events in their existing order.
+
+Persistence: ordering edges are stored in `EventDoc.before` / `EventDoc.after` (HashSet<Uuid>) in BonsaiDB, so they survive app restarts. The list itself is not stored separately.
+
 #### Markdown preview and links
 
 `show_markdown_with_links`:
