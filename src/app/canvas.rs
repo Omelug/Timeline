@@ -98,9 +98,10 @@ impl App {
                         .copied()
                         .unwrap_or(egui::Color32::GRAY);
 
+                    let icon = source_icon(src.source_id.as_deref());
                     let galley = painter.ctx().fonts(|f| {
                         f.layout_no_wrap(
-                            src.name.clone(),
+                            format!("{icon}{}", src.name),
                             egui::FontId::proportional(font_size),
                             color,
                         )
@@ -466,9 +467,9 @@ impl App {
 
         let slot_gap = self.filter.source_gap.max(5.0);
         const STEP_DEFAULT: f32 = 34.0;
-        const STEP_WITH_THUMBS: f32 = 90.0;
-        const THUMB_W: f32 = 99.0;
-        const THUMB_H: f32 = 56.0;
+        const STEP_WITH_THUMBS: f32 = 200.0;
+        const THUMB_W: f32 = 240.0;
+        const THUMB_H: f32 = 135.0;
         let step = if self.filter.show_yt_thumbnails {
             STEP_WITH_THUMBS
         } else {
@@ -576,6 +577,7 @@ impl App {
             let src_color_map = &self.timeline_cache_src_colors;
             let conn_colors = &self.timeline_cache_conn_colors;
             let ev_src_cols_cache = &self.timeline_cache_ev_src_cols;
+            #[cfg(not(target_arch = "wasm32"))]
             let now = chrono::Utc::now();
             #[cfg(not(target_arch = "wasm32"))]
             let src_plugin_idx = &self.timeline_cache_src_plugin_idx;
@@ -586,9 +588,6 @@ impl App {
                 .iter()
                 .filter(|p| p.decorate_global())
                 .collect();
-            #[cfg(target_arch = "wasm32")]
-            let global_src_plugins: Vec<&Box<dyn crate::plugin::SourcePlugin>> = vec![];
-
             // Which sources / connection are highlighted by the current selection
             let sel_event_sources = match self.selected {
                 Some(Selected::Event(id)) => self.timeline_cache_event_sources.get(&id),
@@ -1151,7 +1150,7 @@ impl App {
                     if let Some(url) = thumb_url {
                         let label_x = slot_center(rightmost_col) + node_r + label_gap;
                         let thumb_rect = egui::Rect::from_min_size(
-                            egui::pos2(label_x, node_pos.y + 10.0),
+                            egui::pos2(label_x, node_pos.y + 20.0),
                             egui::vec2(THUMB_W, THUMB_H),
                         );
 
@@ -1213,6 +1212,7 @@ impl App {
                                 pending.insert(url.clone(), ThumbnailPending::Fetching);
                                 let pending_arc = std::sync::Arc::clone(&self.thumbnail_pending);
                                 let url_clone = url.clone();
+                                let egui_ctx = painter.ctx().clone();
                                 std::thread::spawn(move || {
                                     let result = fetch_thumbnail_bytes(&url_clone);
                                     let mut p = pending_arc.lock().unwrap();
@@ -1227,6 +1227,101 @@ impl App {
                                             p.insert(url_clone, ThumbnailPending::Failed);
                                         }
                                     }
+                                    egui_ctx.request_repaint();
+                                });
+                            }
+                            // Placeholder while loading.
+                            painter.rect_filled(thumb_rect, 2.0, egui::Color32::from_gray(40));
+                        }
+                    }
+                }
+
+                // ── YouTube thumbnail – web path ──────────────────────────────
+                #[cfg(target_arch = "wasm32")]
+                if self.filter.show_yt_thumbnails && !horiz {
+                    let tag_map: std::collections::HashMap<_, _> =
+                        self.tags.iter().map(|t| (t.id, t)).collect();
+                    let thumb_url: Option<String> = ev.info.tags.iter().find_map(|tid| {
+                        let t = tag_map.get(tid)?;
+                        let full = t.full_name_with(&tag_map);
+                        let vid = full.strip_prefix("youtube::video::")?;
+                        if vid.is_empty() { return None; }
+                        Some(format!("https://img.youtube.com/vi/{vid}/mqdefault.jpg"))
+                    });
+
+                    if let Some(url) = thumb_url {
+                        let label_x = slot_center(rightmost_col) + node_r + label_gap;
+                        let thumb_rect = egui::Rect::from_min_size(
+                            egui::pos2(label_x, node_pos.y + 20.0),
+                            egui::vec2(THUMB_W, THUMB_H),
+                        );
+
+                        // Upgrade Ready → Loaded (TextureHandle must live on main thread).
+                        {
+                            let mut pending = self.thumbnail_pending.lock().unwrap();
+                            if let Some(ThumbnailPending::Ready { w, h, bytes }) =
+                                pending.remove(&url)
+                            {
+                                let color_image = egui::ColorImage::from_rgba_unmultiplied(
+                                    [w as usize, h as usize],
+                                    &bytes,
+                                );
+                                let handle = painter.ctx().load_texture(
+                                    &url,
+                                    color_image,
+                                    Default::default(),
+                                );
+                                self.thumbnail_handles.insert(url.clone(), handle);
+                            }
+                        }
+
+                        if let Some(handle) = self.thumbnail_handles.get(&url) {
+                            painter.image(
+                                handle.id(),
+                                thumb_rect,
+                                egui::Rect::from_min_max(
+                                    egui::pos2(0.0, 0.0),
+                                    egui::pos2(1.0, 1.0),
+                                ),
+                                egui::Color32::WHITE,
+                            );
+                            if let Some(pos) = click {
+                                if thumb_rect.contains(pos) {
+                                    let yt_url = ev.info.tags.iter().find_map(|tid| {
+                                        let t = tag_map.get(tid)?;
+                                        let full = t.full_name_with(&tag_map);
+                                        let vid = full.strip_prefix("youtube::video::")?;
+                                        if vid.is_empty() { return None; }
+                                        Some(format!("https://youtube.com/watch?v={vid}"))
+                                    });
+                                    if let Some(open_url) = yt_url {
+                                        painter.ctx().open_url(egui::OpenUrl {
+                                            url: open_url,
+                                            new_tab: true,
+                                        });
+                                    }
+                                }
+                            }
+                        } else {
+                            // Not loaded yet — ensure fetch is queued.
+                            let mut pending = self.thumbnail_pending.lock().unwrap();
+                            if !pending.contains_key(&url) {
+                                pending.insert(url.clone(), ThumbnailPending::Fetching);
+                                let pending_arc = std::sync::Arc::clone(&self.thumbnail_pending);
+                                let url_clone = url.clone();
+                                let egui_ctx = painter.ctx().clone();
+                                wasm_bindgen_futures::spawn_local(async move {
+                                    let result = fetch_thumbnail_bytes_web(&url_clone).await;
+                                    let mut p = pending_arc.lock().unwrap();
+                                    match result {
+                                        Ok((w, h, bytes)) => {
+                                            p.insert(url_clone, ThumbnailPending::Ready { w, h, bytes });
+                                        }
+                                        Err(_) => {
+                                            p.insert(url_clone, ThumbnailPending::Failed);
+                                        }
+                                    }
+                                    egui_ctx.request_repaint();
                                 });
                             }
                             // Placeholder while loading.
@@ -1393,6 +1488,23 @@ fn draw_slot_label(
     painter.add(ts);
 }
 
+/// Async thumbnail fetch for WASM — uses browser fetch, decodes with the `image` crate.
+#[cfg(target_arch = "wasm32")]
+async fn fetch_thumbnail_bytes_web(url: &str) -> Result<(u32, u32, Vec<u8>), String> {
+    let resp = gloo_net::http::Request::get(url)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.ok() {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+    let buf = resp.binary().await.map_err(|e| e.to_string())?;
+    let img = image::load_from_memory(&buf).map_err(|e| e.to_string())?;
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    Ok((w, h, rgba.into_raw()))
+}
+
 /// Fetches and JPEG-decodes a thumbnail URL. Returns (width, height, RGBA bytes).
 #[cfg(not(target_arch = "wasm32"))]
 fn fetch_thumbnail_bytes(url: &str) -> Result<(u32, u32, Vec<u8>), String> {
@@ -1406,4 +1518,22 @@ fn fetch_thumbnail_bytes(url: &str) -> Result<(u32, u32, Vec<u8>), String> {
     let rgba = img.to_rgba8();
     let (w, h) = rgba.dimensions();
     Ok((w, h, rgba.into_raw()))
+}
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore] // run manually: cargo test probe_thumbnail -- --ignored --nocapture
+    fn probe_thumbnail() {
+        let url = "https://img.youtube.com/vi/dQw4w9WgXcQ/mqdefault.jpg";
+        match fetch_thumbnail_bytes(url) {
+            Ok((w, h, bytes)) => {
+                println!("OK: {w}x{h}, {} bytes RGBA", bytes.len());
+            }
+            Err(e) => panic!("fetch_thumbnail_bytes failed: {e}"),
+        }
+    }
 }

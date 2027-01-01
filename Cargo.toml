@@ -24,7 +24,7 @@ path = "src/bin/aukro_scheduler.rs"
 [dependencies]
 eframe = "0.29"
 egui = "0.29"
-egui_extras = { version = "0.29", features = ["datepicker"] }
+egui_extras = { version = "0.29", features = ["datepicker", "image", "http"] }
 egui_commonmark = { version = "0.18", features = ["pulldown_cmark"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -36,7 +36,8 @@ web-time = "1"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 bonsaidb = { version = "0.5", features = ["local"] }
 rfd = "0.14"
-ureq = { version = "2", features = ["socks-proxy"] }
+ureq = { version = "2", features = ["socks-proxy", "json"] }
+base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 reqwest = { version = "0.12", features = ["blocking", "socks"] }
 scraper = "0.21"
 sqlx = { version = "0.8", features = ["runtime-tokio", "any", "sqlite"] }
@@ -54,7 +55,14 @@ web-sys = { version = "0.3", features = [
     "Node",
     "HtmlCanvasElement",
     "Response",
+    "Storage",
+    "Navigator",
 ] }
+gloo-net = { version = "0.6", features = ["http"] }
+gloo-storage = "0.3"
+gloo-timers = { version = "0.3", features = ["futures"] }
+base64 = { version = "0.22", default-features = false, features = ["alloc"] }
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 
 [profile.release]
 debug = true

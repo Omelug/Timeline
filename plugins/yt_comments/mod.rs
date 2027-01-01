@@ -2,10 +2,11 @@ use crate::plugin::*;
 use std::collections::HashMap;
 
 pub struct YtCommentsPlugin;
+pub struct YtVideoPlugin;
 
 const API_KEY_SETTING: &str = "yt_comments::api_key";
-const MODE_KEY: &str = "yt_comments::_mode";
-const URL_KEY: &str = "yt_comments::_url";
+
+// ── YtCommentsPlugin ─────────────────────────────────────────────────────────
 
 impl SourcePlugin for YtCommentsPlugin {
     fn name(&self) -> &str {
@@ -15,7 +16,7 @@ impl SourcePlugin for YtCommentsPlugin {
         "yt_comments"
     }
     fn description(&self) -> &str {
-        "Import video comments (one source per author) or a single video event with thumbnail"
+        "Import video comments as events (one source per author). Requires YouTube Data API key."
     }
     fn readme(&self) -> &str {
         include_str!("README.md")
@@ -31,10 +32,8 @@ impl SourcePlugin for YtCommentsPlugin {
         _ctx: &PluginCtx,
     ) -> (Option<String>, bool) {
         let mut save = false;
-
-        // API key (only required for Comments mode).
         ui.horizontal(|ui| {
-            ui.label("API key (Comments only):");
+            ui.label("API key:");
             state.entry(API_KEY_SETTING.into()).or_default();
             let val = state.get_mut(API_KEY_SETTING).unwrap();
             let r = ui.add(
@@ -47,42 +46,13 @@ impl SourcePlugin for YtCommentsPlugin {
             }
         });
 
-        // Mode selector.
-        state
-            .entry(MODE_KEY.into())
-            .or_insert_with(|| "comments".into());
-        let mode = state[MODE_KEY].clone();
-        ui.horizontal(|ui| {
-            if ui
-                .selectable_label(mode == "comments", "Comments")
-                .clicked()
-            {
-                state.insert(MODE_KEY.into(), "comments".into());
-            }
-            if ui.selectable_label(mode == "video", "Video").clicked() {
-                state.insert(MODE_KEY.into(), "video".into());
-            }
-        });
-
-        state.entry(URL_KEY.into()).or_default();
-        let url = state.get_mut(URL_KEY).unwrap();
+        let key = [self.plugin_id(), "::_url"].concat();
+        state.entry(key.clone()).or_default();
+        let url = state.get_mut(&key).unwrap();
         ui.label("Video URL:");
         ui.text_edit_singleline(url);
-
-        let label = if mode == "video" {
-            "Import video"
-        } else {
-            "Import comments"
-        };
-        let trigger = ui.button(label).clicked();
-
-        // Encode mode into the query string so import_url can branch on it.
-        let query = if mode == "video" {
-            format!("video::{url}")
-        } else {
-            url.clone()
-        };
-        (trigger.then(|| query), save)
+        let trigger = ui.button("Import comments").clicked();
+        (trigger.then(|| url.clone()), save)
     }
 
     fn import_url(
@@ -90,66 +60,11 @@ impl SourcePlugin for YtCommentsPlugin {
         url: &str,
         settings: &HashMap<String, String>,
     ) -> Result<Vec<ImportData>, String> {
-        if let Some(video_url) = url.strip_prefix("video::") {
-            return self.import_video(video_url, settings);
-        }
         self.import_comments(url, settings)
-    }
-
-    fn decorate_global(&self) -> bool {
-        true
-    }
-
-    fn event_thumbnail_url(
-        &self,
-        ev: &crate::model::EventDoc,
-        all_tags: &[crate::model::TagDoc],
-    ) -> Option<String> {
-        let tag_map: std::collections::HashMap<_, _> = all_tags.iter().map(|t| (t.id, t)).collect();
-        ev.info.tags.iter().find_map(|tid| {
-            let tag = tag_map.get(tid)?;
-            let full = tag.full_name_with(&tag_map);
-            let video_id = full.strip_prefix("youtube::video::")?;
-            if video_id.is_empty() {
-                return None;
-            }
-            Some(format!(
-                "https://img.youtube.com/vi/{video_id}/mqdefault.jpg"
-            ))
-        })
     }
 }
 
 impl YtCommentsPlugin {
-    fn import_video(
-        &self,
-        url: &str,
-        settings: &HashMap<String, String>,
-    ) -> Result<Vec<ImportData>, String> {
-        let video_id = extract_video_id(url)?;
-
-        // Prefer API title; fall back to OG meta scrape (no key needed).
-        let title = if let Some(key) = settings.get(API_KEY_SETTING).filter(|k| !k.is_empty()) {
-            fetch_video_title(&video_id, key).unwrap_or_else(|_| video_id.clone())
-        } else {
-            fetch_video_title_no_api(&video_id).unwrap_or_else(|_| video_id.clone())
-        };
-
-        let event = EventImport {
-            name: title,
-            time: None,
-            tags: vec![format!("youtube::video::{video_id}")],
-            description: format!("https://youtube.com/watch?v={video_id}"),
-        };
-
-        Ok(vec![ImportData {
-            source_name: "YouTube Videos".into(),
-            source_id: "yt_video".into(),
-            events: vec![event],
-            connections: vec![],
-        }])
-    }
-
     fn import_comments(
         &self,
         url: &str,
@@ -231,6 +146,122 @@ impl YtCommentsPlugin {
     }
 }
 
+// ── YtVideoPlugin ─────────────────────────────────────────────────────────────
+
+const VIDEO_API_KEY_SETTING: &str = "yt_video::api_key";
+
+impl SourcePlugin for YtVideoPlugin {
+    fn name(&self) -> &str {
+        "YouTube Videos"
+    }
+    fn plugin_id(&self) -> &str {
+        "yt_video"
+    }
+    fn description(&self) -> &str {
+        "Import a YouTube video as a single event with inline thumbnail. No API key needed."
+    }
+    fn import_kind(&self) -> ImportKind {
+        ImportKind::Url
+    }
+
+    fn render_url_ui(
+        &self,
+        ui: &mut egui::Ui,
+        state: &mut HashMap<String, String>,
+        _ctx: &PluginCtx,
+    ) -> (Option<String>, bool) {
+        let mut save = false;
+        ui.horizontal(|ui| {
+            ui.label("API key (optional, for title):");
+            state.entry(VIDEO_API_KEY_SETTING.into()).or_default();
+            let val = state.get_mut(VIDEO_API_KEY_SETTING).unwrap();
+            let r = ui.add(
+                egui::TextEdit::singleline(val)
+                    .password(true)
+                    .desired_width(200.0),
+            );
+            if r.lost_focus() {
+                save = true;
+            }
+        });
+
+        let key = [self.plugin_id(), "::_url"].concat();
+        state.entry(key.clone()).or_default();
+        let url = state.get_mut(&key).unwrap();
+        ui.label("Video URL:");
+        ui.text_edit_singleline(url);
+        let trigger = ui.button("Import video").clicked();
+        (trigger.then(|| url.clone()), save)
+    }
+
+    fn import_url(
+        &self,
+        url: &str,
+        settings: &HashMap<String, String>,
+    ) -> Result<Vec<ImportData>, String> {
+        let video_id = extract_video_id(url)?;
+
+        let info = if let Some(key) = settings
+            .get(VIDEO_API_KEY_SETTING)
+            .filter(|k| !k.is_empty())
+        {
+            fetch_video_info_api(&video_id, key)
+                .unwrap_or_else(|_| VideoInfo {
+                    title: video_id.clone(),
+                    time: None,
+                    channel_name: "YouTube".into(),
+                    channel_id: video_id.clone(),
+                })
+        } else {
+            fetch_video_info_no_api(&video_id)
+                .unwrap_or_else(|_| VideoInfo {
+                    title: video_id.clone(),
+                    time: None,
+                    channel_name: "YouTube".into(),
+                    channel_id: video_id.clone(),
+                })
+        };
+
+        let event = EventImport {
+            name: info.title,
+            time: info.time,
+            tags: vec![format!("youtube::video::{video_id}")],
+            description: format!("https://youtube.com/watch?v={video_id}"),
+        };
+
+        Ok(vec![ImportData {
+            source_name: info.channel_name,
+            source_id: format!("yt_channel::{}", info.channel_id),
+            events: vec![event],
+            connections: vec![],
+        }])
+    }
+
+    fn decorate_global(&self) -> bool {
+        true
+    }
+
+    fn event_thumbnail_url(
+        &self,
+        ev: &crate::model::EventDoc,
+        all_tags: &[crate::model::TagDoc],
+    ) -> Option<String> {
+        let tag_map: std::collections::HashMap<_, _> =
+            all_tags.iter().map(|t| (t.id, t)).collect();
+        ev.info.tags.iter().find_map(|tid| {
+            let tag = tag_map.get(tid)?;
+            let full = tag.full_name_with(&tag_map);
+            let video_id = full.strip_prefix("youtube::video::")?;
+            if video_id.is_empty() {
+                return None;
+            }
+            Some(format!(
+                "https://img.youtube.com/vi/{video_id}/mqdefault.jpg"
+            ))
+        })
+    }
+}
+
 // ── Data types ────────────────────────────────────────────────────────────────
 
 struct CommentEntry {
@@ -264,13 +295,15 @@ fn extract_video_id(url: &str) -> Result<String, String> {
             return Ok(id);
         }
     }
-    if let Some(pos) = url.find("youtu.be/") {
-        let id: String = url[pos + 9..]
-            .chars()
-            .take_while(|&c| c != '?' && c != '#')
-            .collect();
-        if !id.is_empty() {
-            return Ok(id);
+    for prefix in &["youtu.be/", "youtube.com/live/", "youtube.com/shorts/"] {
+        if let Some(pos) = url.find(prefix) {
+            let id: String = url[pos + prefix.len()..]
+                .chars()
+                .take_while(|&c| c != '?' && c != '#')
+                .collect();
+            if !id.is_empty() {
+                return Ok(id);
+            }
         }
     }
     Err(format!("cannot extract video ID from: {url}"))
@@ -292,19 +325,44 @@ fn api_call(url: &str) -> Result<serde_json::Value, String> {
     serde_json::from_str(&body).map_err(|e| e.to_string())
 }
 
+struct VideoInfo {
+    title: String,
+    time: Option<chrono::DateTime<chrono::Utc>>,
+    channel_name: String,
+    channel_id: String,
+}
+
 fn fetch_video_title(video_id: &str, api_key: &str) -> Result<String, String> {
+    fetch_video_info_api(video_id, api_key).map(|i| i.title)
+}
+
+fn fetch_video_info_api(video_id: &str, api_key: &str) -> Result<VideoInfo, String> {
     let url = format!(
         "https://www.googleapis.com/youtube/v3/videos?part=snippet&id={video_id}&key={api_key}"
     );
     let v = api_call(&url)?;
-    v["items"][0]["snippet"]["title"]
+    let snippet = &v["items"][0]["snippet"];
+    let title = snippet["title"]
         .as_str()
         .map(str::to_string)
-        .ok_or_else(|| "video not found".into())
+        .ok_or_else(|| String::from("video not found"))?;
+    let time = snippet["publishedAt"]
+        .as_str()
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.with_timezone(&chrono::Utc));
+    let channel_name = snippet["channelTitle"]
+        .as_str()
+        .unwrap_or("YouTube")
+        .to_string();
+    let channel_id = snippet["channelId"]
+        .as_str()
+        .unwrap_or(video_id)
+        .to_string();
+    Ok(VideoInfo { title, time, channel_name, channel_id })
 }
 
-/// Fetch video title without API key by parsing the OG meta tag from the HTML page.
-fn fetch_video_title_no_api(video_id: &str) -> Result<String, String> {
+/// Fetch video info without API key via YouTube HTML page.
+fn fetch_video_info_no_api(video_id: &str) -> Result<VideoInfo, String> {
     let url = format!("https://www.youtube.com/watch?v={video_id}");
     let body = ureq::get(&url)
         .set("User-Agent", "Mozilla/5.0")
@@ -312,13 +370,37 @@ fn fetch_video_title_no_api(video_id: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())?
         .into_string()
         .map_err(|e| e.to_string())?;
-    let re = regex::Regex::new(r#"<meta property="og:title" content="([^"]+)""#).unwrap();
-    let raw = re
+
+    let title_re = regex::Regex::new(r#"<meta property="og:title" content="([^"]+)""#).unwrap();
+    let raw = title_re
         .captures(&body)
         .and_then(|c| c.get(1))
         .map(|m| m.as_str().to_string())
         .ok_or_else(|| "og:title not found in page".to_string())?;
-    Ok(decode_html_entities(&raw))
+    let title = decode_html_entities(&raw);
+
+    let date_re = regex::Regex::new(r#""uploadDate":"([^"]+)""#).unwrap();
+    let time = date_re
+        .captures(&body)
+        .and_then(|c| c.get(1))
+        .and_then(|m| chrono::DateTime::parse_from_rfc3339(m.as_str()).ok())
+        .map(|dt| dt.with_timezone(&chrono::Utc));
+
+    let channel_re = regex::Regex::new(r#""ownerChannelName":"([^"]+)""#).unwrap();
+    let channel_name = channel_re
+        .captures(&body)
+        .and_then(|c| c.get(1))
+        .map(|m| decode_html_entities(m.as_str()))
+        .unwrap_or_else(|| "YouTube".to_string());
+
+    let channel_id_re = regex::Regex::new(r#""channelId":"([^"]+)""#).unwrap();
+    let channel_id = channel_id_re
+        .captures(&body)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().to_string())
+        .unwrap_or_else(|| video_id.to_string());
+
+    Ok(VideoInfo { title, time, channel_name, channel_id })
 }
 
 fn decode_html_entities(s: &str) -> String {
@@ -403,6 +485,23 @@ mod tests {
     }
 
     #[test]
+    fn extract_video_id_live_url() {
+        assert_eq!(
+            extract_video_id("https://www.youtube.com/live/Y_BXTj6Agso?si=P4UqjIIbG1jegW9s")
+                .unwrap(),
+            "Y_BXTj6Agso"
+        );
+    }
+
+    #[test]
+    fn extract_video_id_shorts_url() {
+        assert_eq!(
+            extract_video_id("https://www.youtube.com/shorts/dQw4w9WgXcQ").unwrap(),
+            "dQw4w9WgXcQ"
+        );
+    }
+
+    #[test]
     fn video_tag_and_description_format() {
         let video_id = "dQw4w9WgXcQ";
         let tag = format!("youtube::video::{video_id}");
@@ -418,7 +517,7 @@ mod tests {
         use std::collections::HashSet;
         use uuid::Uuid;
 
-        let plugin = YtCommentsPlugin;
+        let plugin = YtVideoPlugin;
         let video_id = "dQw4w9WgXcQ";
 
         let root_id = Uuid::new_v4();
@@ -479,7 +578,7 @@ mod tests {
         use std::collections::HashSet;
         use uuid::Uuid;
 
-        let plugin = YtCommentsPlugin;
+        let plugin = YtVideoPlugin;
         let root_id = Uuid::new_v4();
         let leaf_id = Uuid::new_v4();
 
@@ -521,10 +620,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore] // run manually: cargo test probe_yt_og_title -- --ignored --nocapture
-    fn probe_yt_og_title() {
-        let title = fetch_video_title_no_api("dQw4w9WgXcQ").unwrap();
-        println!("title: {title}");
+    #[ignore] // run manually: cargo test probe_yt_video_info -- --ignored --nocapture
+    fn probe_yt_video_info() {
+        let info = fetch_video_info_no_api("dQw4w9WgXcQ").unwrap();
+        println!("title:   {}", info.title);
+        println!("time:    {:?}", info.time);
+        println!("channel: {} ({})", info.channel_name, info.channel_id);
         panic!("done — check output above");
     }
 }

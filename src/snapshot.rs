@@ -4,6 +4,29 @@ use serde::{Deserialize, Serialize};
 use crate::model::*;
 use crate::store::Store;
 
+// ── NDJSON record type ─────────────────────────────────────────────────────────
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Record {
+    Event(EventDoc),
+    Tag(TagDoc),
+    Source(SourceDoc),
+    Connection(ConnectionDoc),
+    ConnType(ConnectionTypeDoc),
+    View(SavedViewDoc),
+}
+
+#[derive(Serialize, Deserialize)]
+struct NdjsonHeader {
+    #[serde(default = "default_format_version")]
+    format_version: u32,
+    #[serde(default)]
+    project_name: String,
+    #[serde(default)]
+    exported_at: Option<DateTime<Utc>>,
+}
+
 /// Portable, versioned snapshot of all project collections.
 ///
 /// This is the data format consumed by the web build and written by
@@ -57,6 +80,59 @@ impl ProjectSnapshot {
             exported_at: Some(Utc::now()),
             ..Default::default()
         }
+    }
+
+    /// Serialize to NDJSON: one JSON object per line, type-tagged after the header.
+    /// Git diffs show exactly which records changed.
+    pub fn to_ndjson(&self) -> String {
+        let header = NdjsonHeader {
+            format_version: self.format_version,
+            project_name: self.project_name.clone(),
+            exported_at: self.exported_at,
+        };
+        let mut out = serde_json::to_string(&header).unwrap_or_default();
+        let mut push = |r: Record| {
+            out.push('\n');
+            if let Ok(s) = serde_json::to_string(&r) { out.push_str(&s); }
+        };
+        for x in &self.tags       { push(Record::Tag(x.clone())); }
+        for x in &self.sources    { push(Record::Source(x.clone())); }
+        for x in &self.conn_types { push(Record::ConnType(x.clone())); }
+        for x in &self.connections { push(Record::Connection(x.clone())); }
+        for x in &self.saved_views { push(Record::View(x.clone())); }
+        for x in &self.events     { push(Record::Event(x.clone())); }
+        out
+    }
+
+    /// Parse NDJSON produced by `to_ndjson`, with fallback to the old single-object JSON.
+    pub fn from_ndjson(text: &str) -> Result<Self, serde_json::Error> {
+        // Detect NDJSON: multiple non-empty lines each starting with `{`
+        let mut lines = text.lines().filter(|l| !l.is_empty());
+        let first = lines.next().unwrap_or("");
+        let is_ndjson = text.contains('\n') && !first.contains("\"events\"");
+        if !is_ndjson {
+            return serde_json::from_str(text);
+        }
+
+        let header: NdjsonHeader = serde_json::from_str(first)?;
+        let mut snap = Self {
+            format_version: header.format_version,
+            project_name: header.project_name,
+            exported_at: header.exported_at,
+            ..Default::default()
+        };
+        for line in lines {
+            match serde_json::from_str::<Record>(line) {
+                Ok(Record::Event(x))      => snap.events.push(x),
+                Ok(Record::Tag(x))        => snap.tags.push(x),
+                Ok(Record::Source(x))     => snap.sources.push(x),
+                Ok(Record::Connection(x)) => snap.connections.push(x),
+                Ok(Record::ConnType(x))   => snap.conn_types.push(x),
+                Ok(Record::View(x))       => snap.saved_views.push(x),
+                Err(_) => {}  // skip unknown record types for forward compat
+            }
+        }
+        Ok(snap)
     }
 
     /// Build a snapshot by loading every collection from a `Store`.
@@ -135,6 +211,32 @@ mod tests {
         assert_eq!(decoded, original);
         assert_eq!(decoded.format_version, 1);
         assert_eq!(decoded.project_name, "My project");
+    }
+
+    #[test]
+    fn ndjson_roundtrip_preserves_all_collections() {
+        let original = sample_snapshot();
+        let ndjson = original.to_ndjson();
+        // Each line must be valid JSON
+        for line in ndjson.lines() {
+            assert!(serde_json::from_str::<serde_json::Value>(line).is_ok(), "bad line: {line}");
+        }
+        let decoded = ProjectSnapshot::from_ndjson(&ndjson).unwrap();
+        assert_eq!(decoded.events, original.events);
+        assert_eq!(decoded.tags, original.tags);
+        assert_eq!(decoded.sources, original.sources);
+        assert_eq!(decoded.connections, original.connections);
+        assert_eq!(decoded.conn_types, original.conn_types);
+        assert_eq!(decoded.saved_views, original.saved_views);
+        assert_eq!(decoded.project_name, original.project_name);
+    }
+
+    #[test]
+    fn ndjson_fallback_parses_old_json_format() {
+        let original = sample_snapshot();
+        let old_json = serde_json::to_string(&original).unwrap();
+        let decoded = ProjectSnapshot::from_ndjson(&old_json).unwrap();
+        assert_eq!(decoded.events, original.events);
     }
 
     #[test]

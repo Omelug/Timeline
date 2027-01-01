@@ -28,6 +28,7 @@ pub fn all() -> Vec<Box<dyn SourcePlugin>> {
         Box::new(aukro_phones::AurkoPhonesPlugin),
         Box::new(txt_source::TxtPlugin),
         Box::new(yt_comments::YtCommentsPlugin),
+        Box::new(yt_comments::YtVideoPlugin),
     ];
     v.extend(all_external());
     v

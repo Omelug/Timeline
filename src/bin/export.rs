@@ -38,7 +38,7 @@ mod native {
             .and_then(|n| n.to_str())
             .unwrap_or("Timeline");
         let snapshot = ProjectSnapshot::from_store(&store, project_name);
-        let json = serde_json::to_string_pretty(&snapshot).expect("serialize snapshot");
+        let json = snapshot.to_ndjson();
 
         match output {
             Some(path) => {

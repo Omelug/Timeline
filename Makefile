@@ -1,6 +1,9 @@
 .PHONY: build run test clippy fmt gui-test gui-test-failed github_page
 
-PUBLIC_URL ?= /
+-include .env
+export
+
+PUBLIC_URL ?= /Timeline/$(SUBDIR)/
 WEB_DIST ?= target/web
 WEB_INDEX ?= $(WEB_DIST)/index.html
 DATA ?=
@@ -41,10 +44,15 @@ gui-test-failed:
 	fi
 
 # Export a native BonsaiDB project and build the static WASM site into $(WEB_DIST).
-# Usage: make github_page DATA=/path/to/project [PUBLIC_URL=/repo/]
+# Usage: make github_page DATA=/path/to/project SUBDIR=name
+#   PUBLIC_URL defaults to /Timeline/<SUBDIR>/  (matches GitHub Pages repo path)
+#   SUBDIR controls the subdirectory in the gh-pages branch (required)
+SUBDIR ?=
 github_page:
-	@if [ -z "$(DATA)" ]; then \
-		echo "Usage: make github_page DATA=<project_dir> [PUBLIC_URL=/repo/]" >&2; \
+	@if [ -z "$(DATA)" ] || [ -z "$(SUBDIR)" ]; then \
+		echo "Usage: make github_page DATA=<project_dir> SUBDIR=<name>" >&2; \
+		echo "  e.g. make github_page DATA=~/my-project SUBDIR=mobiles" >&2; \
+		echo "  Optional: OWNER=user REPO=repo BRANCH=dev (injects gh auth token)" >&2; \
 		exit 2; \
 	fi
 	@if [ ! -d "$(DATA)" ]; then \
@@ -110,7 +118,43 @@ github_page:
 		'  </body>' \
 		'</html>' > "$(WEB_INDEX)"
 	cargo run --bin timeline-export -- "$(DATA)" "$(WEB_DIST)/data.json"
+	@if [ -n "$(OWNER)" ] && [ -n "$(REPO)" ]; then \
+		_token=$$(gh auth token 2>/dev/null); \
+		if [ -n "$$_token" ]; then \
+			_branch=$${BRANCH:-main}; \
+			printf '{"token":"%s","owner":"%s","repo":"%s","dev_branch":"%s","auto_deploy":false,"workflow_id":""}' \
+				"$$_token" "$(OWNER)" "$(REPO)" "$$_branch" \
+				> "$(WEB_DIST)/github_config.json"; \
+			echo "GitHub config written (token from gh auth, branch: $$_branch)."; \
+		else \
+			echo "Warning: OWNER/REPO set but 'gh auth token' returned nothing — skipping github_config.json."; \
+		fi; \
+	fi
 	touch "$(WEB_DIST)/.nojekyll"
 	@echo "Built static site in $(WEB_DIST)/ (public URL: $(PUBLIC_URL))"
-	@echo "Serve locally with: python3 -m http.server --directory $(WEB_DIST)"
-	@echo "Deploy by publishing $(WEB_DIST)/ to GitHub Pages (see ai_dev/docs/web-export.md)."
+	@remote=$$(git remote get-url origin); \
+	tmpdir=$$(mktemp -d); \
+	if git clone --depth=1 --branch gh-pages "$$remote" "$$tmpdir" 2>/dev/null; then \
+		echo "Updating existing gh-pages branch (subdir: $(SUBDIR))"; \
+	else \
+		git -C "$$tmpdir" init -b gh-pages && git -C "$$tmpdir" remote add origin "$$remote"; \
+		echo "Creating new gh-pages branch (subdir: $(SUBDIR))"; \
+	fi; \
+	git -C "$$tmpdir" rm --cached -r "$(SUBDIR)" 2>/dev/null || true; \
+	rm -rf "$$tmpdir/$(SUBDIR)" && mkdir -p "$$tmpdir/$(SUBDIR)"; \
+	cp -r "$(WEB_DIST)/." "$$tmpdir/$(SUBDIR)/"; \
+	rm -rf "$$tmpdir/$(SUBDIR)/.git"; \
+	touch "$$tmpdir/.nojekyll"; \
+	printf '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>Timeline</title>\n' \
+	  '<style>body{font:16px system-ui,sans-serif;max-width:480px;margin:3rem auto;padding:0 1rem;background:#1b1b1f;color:#e6e6e6}a{color:#7eb8f7;text-decoration:none}a:hover{text-decoration:underline}ul{padding:0;list-style:none}li{margin:.5rem 0}</style>\n' \
+	  '</head><body><h1>Timeline</h1><ul>\n' > "$$tmpdir/index.html"; \
+	for d in "$$tmpdir"/*/; do [ -f "$$d/index.html" ] && \
+	  printf '<li><a href="%s/">%s</a></li>\n' "$$(basename $$d)" "$$(basename $$d)" >> "$$tmpdir/index.html"; \
+	done; \
+	printf '</ul></body></html>\n' >> "$$tmpdir/index.html"; \
+	git -C "$$tmpdir" add -A; \
+	git -C "$$tmpdir" diff --cached --quiet \
+		&& echo "Nothing changed, skipping push." \
+		|| (git -C "$$tmpdir" commit -m "Deploy $(SUBDIR) $$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+		    && git -C "$$tmpdir" push -f "$$remote" gh-pages); \
+	rm -rf "$$tmpdir"

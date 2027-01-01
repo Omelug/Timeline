@@ -1,5 +1,7 @@
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
 
 use egui::{CentralPanel, Color32, FontId, ScrollArea, SidePanel, TopBottomPanel};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
@@ -25,6 +27,7 @@ use crate::{
 mod canvas;
 mod connections;
 mod graph_layout;
+mod github_panel;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod importer;
 mod navbar;
@@ -104,12 +107,20 @@ pub(super) enum UndoOp {
     Multi(Vec<UndoOp>),
 }
 
+/// Returns a small icon prefix for a source based on its `source_id` prefix.
+pub(super) fn source_icon(source_id: Option<&str>) -> &'static str {
+    match source_id.and_then(|s| s.split("::").next()) {
+        Some("github") => "🐙 ",
+        Some("yt_channel") | Some("yt_author") => "▶ ",
+        _ => "",
+    }
+}
+
 pub(super) const MAX_UNDO: usize = 100;
 pub(super) const FILTER_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// State of a background thumbnail fetch. Only `Fetching` and `Ready`/`Failed`
 /// live here — `TextureHandle` is not Send, so loaded textures go in `App::thumbnail_handles`.
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) enum ThumbnailPending {
     Fetching,
     Ready { w: u32, h: u32, bytes: Vec<u8> },
@@ -254,6 +265,33 @@ pub(super) struct TestRunner {
     // None = not run, Some(Ok(())) = pass, Some(Err(msg)) = fail
     pub results: Vec<Option<Result<(), String>>>,
     pub original_path: PathBuf, // restored when test panel closes
+}
+
+// ── GitHub sync state (web only) ──────────────────────────────────────────────
+
+pub(super) enum GitHubState {
+    NeedsSetup,
+    Connected {
+        config: crate::github::GitHubConfig,
+        /// SHA of data.json on GitHub — used by the WASM REST-API path.
+        file_sha: String,
+        dirty: bool,
+        last_edit: web_time::Instant,
+        last_committed_data_version: u64,
+        committing: bool,
+        commit_result: Option<std::sync::Arc<std::sync::Mutex<Option<Result<String, String>>>>>,
+        merge_pending: Option<std::sync::Arc<std::sync::Mutex<Option<Result<crate::github::MergeResult, String>>>>>,
+        last_error: Option<String>,
+        // ── Native: local git clone ───────────────────────────────────────────
+        #[cfg(not(target_arch = "wasm32"))]
+        clone_path: std::path::PathBuf,
+        #[cfg(not(target_arch = "wasm32"))]
+        needs_push: bool,
+        #[cfg(not(target_arch = "wasm32"))]
+        pushing: bool,
+        #[cfg(not(target_arch = "wasm32"))]
+        push_result: Option<std::sync::Arc<std::sync::Mutex<Option<Result<(), String>>>>>,
+    },
 }
 
 // ── App ───────────────────────────────────────────────────────────────────────
@@ -433,12 +471,10 @@ pub struct App {
     pub(super) timeline_cache_src_plugin_idx: HashMap<Uuid, usize>,
     /// View plugins (star, price axis, etc.) — initialised once at startup.
     pub(super) view_plugins: Vec<Box<dyn crate::plugin::ViewPlugin>>,
-    /// Shared pending state for thumbnail fetches (accessible from fetch threads).
-    #[cfg(not(target_arch = "wasm32"))]
+    /// Shared pending state for thumbnail fetches (accessible from fetch threads / spawn_local).
     pub(super) thumbnail_pending:
         std::sync::Arc<std::sync::Mutex<HashMap<String, ThumbnailPending>>>,
     /// Loaded egui texture handles — main thread only (TextureHandle is not Send).
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) thumbnail_handles: HashMap<String, egui::TextureHandle>,
 
     // Navbar cache — same invalidation, avoids per-frame sort + regex on descriptions
@@ -471,6 +507,27 @@ pub struct App {
     /// Path picked via Browse but not yet opened (waiting for same/new window choice).
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) open_dialog_browse_result: Option<PathBuf>,
+
+    // ── GitHub sync ───────────────────────────────────────────────────────────
+    pub(super) github_state: GitHubState,
+    pub(super) show_github_setup: bool,
+    // Device Flow state
+    pub(super) gh_start_result: Option<std::sync::Arc<std::sync::Mutex<Option<Result<crate::github::DeviceCodeResponse, String>>>>>,
+    pub(super) gh_device: Option<crate::github::DeviceCodeResponse>,
+    pub(super) gh_poll_result: Option<std::sync::Arc<std::sync::Mutex<Option<Result<crate::github::PollResult, String>>>>>,
+    pub(super) gh_poll_interval: u32,
+    // Post-auth state (token received, picking repo)
+    pub(super) gh_authed_token: String,
+    pub(super) gh_authed_login: String,
+    pub(super) gh_login_result: Option<std::sync::Arc<std::sync::Mutex<Option<Result<String, String>>>>>,
+    pub(super) gh_repos: Vec<crate::github::RepoSummary>,
+    pub(super) gh_repos_result: Option<std::sync::Arc<std::sync::Mutex<Option<Result<Vec<crate::github::RepoSummary>, String>>>>>,
+    pub(super) gh_setup_branch: String,
+    pub(super) gh_new_repo_name: String,
+    pub(super) gh_new_repo_private: bool,
+    pub(super) gh_create_result: Option<std::sync::Arc<std::sync::Mutex<Option<Result<crate::github::RepoSummary, String>>>>>,
+    pub(super) gh_setup_error: String,
+    pub(super) gh_repo_search: String,
 }
 
 // Free function so canvas.rs can call with explicit field refs (avoids &mut self conflict
@@ -651,9 +708,7 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             timeline_cache_src_plugin_idx: HashMap::new(),
             view_plugins: crate::plugins::all_view_plugins(),
-            #[cfg(not(target_arch = "wasm32"))]
             thumbnail_pending: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
-            #[cfg(not(target_arch = "wasm32"))]
             thumbnail_handles: HashMap::new(),
             navbar_cache_version: u64::MAX,
             navbar_cache_filter: FilterState::show_all(),
@@ -677,6 +732,23 @@ impl App {
             show_open_dialog: false,
             #[cfg(not(target_arch = "wasm32"))]
             open_dialog_browse_result: None,
+            github_state: GitHubState::NeedsSetup,
+            show_github_setup: false,
+            gh_start_result: None,
+            gh_device: None,
+            gh_poll_result: None,
+            gh_poll_interval: 5,
+            gh_authed_token: String::new(),
+            gh_authed_login: String::new(),
+            gh_login_result: None,
+            gh_repos: Vec::new(),
+            gh_repos_result: None,
+            gh_setup_branch: String::from("main"),
+            gh_new_repo_name: String::new(),
+            gh_new_repo_private: false,
+            gh_create_result: None,
+            gh_setup_error: String::new(),
+            gh_repo_search: String::new(),
         }
     }
 
@@ -688,7 +760,6 @@ impl App {
         let db = db::open_at(&path).expect("failed to open database");
         let store: Box<dyn Store> = Box::new(crate::store::BonsaiStore::new(db));
         let local_source_id = Self::ensure_local_source(store.as_ref());
-        Self::ensure_default_conn_type(store.as_ref());
         crate::proxy::load(&path);
         let keybinds = Self::load_keybinds(&path);
         let plugin_settings = Self::load_plugin_settings(&path);
@@ -707,6 +778,32 @@ impl App {
         app.reload();
         save_last_project(&app.project_path);
 
+        // Load GitHub config for this project if it exists
+        let dv = app.data_version;
+        let clone_path = app.project_path.join(".timeline_git");
+        if let Some(cfg) = crate::github::load_config(&app.project_path) {
+            if !cfg.owner.is_empty() && !cfg.repo.is_empty() {
+                app.github_state = GitHubState::Connected {
+                    config: cfg,
+                    file_sha: String::new(),
+                    dirty: false,
+                    last_edit: web_time::Instant::now(),
+                    last_committed_data_version: dv,
+                    committing: false,
+                    commit_result: None,
+                    merge_pending: None,
+                    last_error: None,
+                    clone_path,
+                    needs_push: false,
+                    pushing: false,
+                    push_result: None,
+                };
+            } else if !cfg.token.is_empty() {
+                // Token saved but repo not yet selected — restore auth state
+                app.gh_authed_token = cfg.token;
+            }
+        }
+
         // Restart workers that were active when the app last closed
         if app.app_settings.restart_workers_on_startup {
             app.respawn_saved_workers();
@@ -724,7 +821,6 @@ impl App {
         };
         let store: Box<dyn Store> = Box::new(MemoryStore::new(snapshot));
         let local_source_id = Self::ensure_local_source(store.as_ref());
-        Self::ensure_default_conn_type(store.as_ref());
         let mut app = Self::base(
             store,
             PathBuf::from(project_name),
@@ -732,6 +828,25 @@ impl App {
             KeybindsConfig::default(),
         );
         app.reload();
+        #[cfg(target_arch = "wasm32")]
+        if let Some(cfg) = crate::github::load_config() {
+            let dv = app.data_version;
+            if !cfg.owner.is_empty() && !cfg.repo.is_empty() {
+                app.github_state = GitHubState::Connected {
+                    config: cfg,
+                    file_sha: String::new(),
+                    dirty: false,
+                    last_edit: web_time::Instant::now(),
+                    last_committed_data_version: dv,
+                    committing: false,
+                    commit_result: None,
+                    merge_pending: None,
+                    last_error: None,
+                };
+            } else if !cfg.token.is_empty() {
+                app.gh_authed_token = cfg.token;
+            }
+        }
         app
     }
 
@@ -777,7 +892,6 @@ impl App {
                 self.project_path = path;
                 let local_source_id = Self::ensure_local_source(self.store.as_ref());
                 self.local_source_id = local_source_id;
-                Self::ensure_default_conn_type(self.store.as_ref());
                 self.plugin_settings = Self::load_plugin_settings(&self.project_path);
                 self.app_settings = Self::load_app_settings(&self.project_path);
                 crate::proxy::load(&self.project_path);
@@ -792,6 +906,31 @@ impl App {
                 self.import_msg.clear();
                 self.active_view_id = None;
                 self.reload();
+                let dv = self.data_version;
+                let clone_path = self.project_path.join(".timeline_git");
+                self.github_state = GitHubState::NeedsSetup;
+                self.gh_authed_token.clear();
+                if let Some(cfg) = crate::github::load_config(&self.project_path) {
+                    if !cfg.owner.is_empty() && !cfg.repo.is_empty() {
+                        self.github_state = GitHubState::Connected {
+                            config: cfg,
+                            file_sha: String::new(),
+                            dirty: false,
+                            last_edit: web_time::Instant::now(),
+                            last_committed_data_version: dv,
+                            committing: false,
+                            commit_result: None,
+                            merge_pending: None,
+                            last_error: None,
+                            clone_path,
+                            needs_push: false,
+                            pushing: false,
+                            push_result: None,
+                        };
+                    } else if !cfg.token.is_empty() {
+                        self.gh_authed_token = cfg.token;
+                    }
+                }
             }
             Err(e) => eprintln!("Failed to open project: {e}"),
         }
@@ -815,12 +954,12 @@ impl App {
         id
     }
 
-    fn ensure_default_conn_type(store: &dyn Store) {
-        if store.load_conn_types().is_empty() {
-            for name in ["relates to", "causes", "concurrent with"] {
-                store.save_conn_type(&ConnectionTypeDoc::new(name));
-            }
-        }
+    /// Serialise the current in-memory store to JSON. Used by the web GitHub commit
+    /// and by the export binary's snapshot path.
+    pub(super) fn snapshot_json(&self) -> String {
+        let name = self.project_path.to_string_lossy();
+        let snap = ProjectSnapshot::from_store(self.store.as_ref(), name);
+        snap.to_ndjson()
     }
 
     /// Commit debounced filter drafts (tag and description queries) to `self.filter`.
@@ -866,6 +1005,7 @@ impl App {
         self.ordered_ids = ordered;
         self.conflict_ids = conflicts;
         self.data_version = self.data_version.wrapping_add(1);
+        self.on_data_mutated();
 
         // Keep active_view_id pointing at an existing view; if stale or absent, pick first.
         let active_exists = self
@@ -962,6 +1102,7 @@ impl App {
 
     /// Find or create a tag by `::` path; returns its UUID.
     /// Creates missing path segments with no color and order = 0.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn find_or_create_tag_path(&mut self, path: &str) -> Option<Uuid> {
         let parts: Vec<&str> = path
             .split("::")
@@ -1010,6 +1151,7 @@ impl App {
 
     /// Tag-only update: saves and patches in-memory without a full DB reload.
     /// Safe because tag changes don't affect ordering, connections, or sources.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn update_event_tags(&mut self, id: Uuid, f: impl FnOnce(&mut EventDoc)) {
         let Some(idx) = self.events.iter().position(|e| e.info.id == id) else {
             return;
@@ -1019,6 +1161,7 @@ impl App {
         f(&mut self.events[idx]);
         self.store.save_event(&self.events[idx]);
         self.data_version = self.data_version.wrapping_add(1);
+        self.on_data_mutated();
     }
 
     pub fn update_connection(&mut self, id: Uuid, f: impl FnOnce(&mut ConnectionDoc)) {
@@ -1226,6 +1369,7 @@ impl App {
     /// Like `find_or_create_tag`, but new tags keep `order = 0` instead of
     /// receiving an increasing priority. Used for plugin imports so imported
     /// tags do not add ordering to the project.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn find_or_create_tag_unordered(&mut self, query: &str) -> Uuid {
         self.find_or_create_tag_impl(query, false)
     }
@@ -1601,6 +1745,7 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.profiler.begin_frame();
+        self.poll_github(ctx);
         // Poll worker status updates and drain import queue every frame
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1734,6 +1879,8 @@ impl eframe::App for App {
         let t = web_time::Instant::now();
         self.top_bar(ctx);
         self.profiler.record("top_bar", t.elapsed());
+
+        self.github_setup_panel(ctx);
 
         #[cfg(not(target_arch = "wasm32"))]
         if self.show_test_panel {

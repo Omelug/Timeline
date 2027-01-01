@@ -57,7 +57,9 @@ impl App {
 
                     for s in &sources {
                         let is_open = self.selected_source == Some(s.id);
-                        let resp = egui::CollapsingHeader::new(&s.name)
+                        let icon = source_icon(s.source_id.as_deref());
+                        let label = format!("{icon}{}", s.name);
+                        let resp = egui::CollapsingHeader::new(&label)
                             .id_salt(s.id)
                             .default_open(false)
                             .open(Some(is_open))
