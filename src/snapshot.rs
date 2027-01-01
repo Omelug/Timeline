@@ -135,6 +135,46 @@ impl ProjectSnapshot {
         Ok(snap)
     }
 
+    /// Merge two snapshots: union all records by ID.
+    /// For records with the same ID on both sides, the snapshot with the newer
+    /// `exported_at` wins (last-writer wins per file timestamp).
+    pub fn merge(mut local: Self, remote: Self) -> Self {
+        use uuid::Uuid;
+        use std::collections::HashSet as HSet;
+
+        let prefer_local = local.exported_at.unwrap_or_default()
+            >= remote.exported_at.unwrap_or_default();
+
+        fn merge_vec<T: Clone>(
+            base: &mut Vec<T>,
+            other: Vec<T>,
+            id_of: impl Fn(&T) -> Uuid,
+            prefer_base: bool,
+        ) {
+            let existing: HSet<Uuid> = base.iter().map(|x| id_of(x)).collect();
+            for item in other {
+                let id = id_of(&item);
+                if !existing.contains(&id) {
+                    base.push(item);
+                } else if !prefer_base {
+                    if let Some(pos) = base.iter().position(|x| id_of(x) == id) {
+                        base[pos] = item;
+                    }
+                }
+            }
+        }
+
+        merge_vec(&mut local.events,      remote.events,      |e| e.info.id,  prefer_local);
+        merge_vec(&mut local.connections, remote.connections,  |c| c.info.id,  prefer_local);
+        merge_vec(&mut local.tags,        remote.tags,         |t| t.id,        prefer_local);
+        merge_vec(&mut local.sources,     remote.sources,      |s| s.id,        prefer_local);
+        merge_vec(&mut local.conn_types,  remote.conn_types,   |c| c.id,        prefer_local);
+        merge_vec(&mut local.saved_views, remote.saved_views,  |v| v.id,        prefer_local);
+
+        local.exported_at = Some(Utc::now());
+        local
+    }
+
     /// Build a snapshot by loading every collection from a `Store`.
     pub fn from_store(store: &dyn Store, project_name: impl Into<String>) -> Self {
         Self {
@@ -273,5 +313,85 @@ mod tests {
         assert_eq!(loaded.sources, snap.sources);
         assert_eq!(loaded.conn_types, snap.conn_types);
         assert_eq!(loaded.saved_views, snap.saved_views);
+    }
+
+    fn make_tag(id: Uuid, name: &str) -> TagDoc {
+        TagDoc { id, name: name.into(), prefix: vec![], order: 0, bg_color: None, text_color: None }
+    }
+
+    #[test]
+    fn merge_unions_disjoint_records() {
+        let id_a = Uuid::new_v4();
+        let id_b = Uuid::new_v4();
+        let mut local = ProjectSnapshot::default();
+        local.tags = vec![make_tag(id_a, "A")];
+        let mut remote = ProjectSnapshot::default();
+        remote.tags = vec![make_tag(id_b, "B")];
+        let merged = ProjectSnapshot::merge(local, remote);
+        assert_eq!(merged.tags.len(), 2);
+        assert!(merged.tags.iter().any(|t| t.name == "A"));
+        assert!(merged.tags.iter().any(|t| t.name == "B"));
+    }
+
+    #[test]
+    fn merge_conflict_newer_exported_at_wins() {
+        let old_time = DateTime::from_timestamp(1000, 0).unwrap();
+        let new_time = DateTime::from_timestamp(2000, 0).unwrap();
+        let shared_id = Uuid::new_v4();
+
+        let mut local = ProjectSnapshot::default();
+        local.exported_at = Some(new_time);
+        local.tags = vec![make_tag(shared_id, "local-newer")];
+
+        let mut remote = ProjectSnapshot::default();
+        remote.exported_at = Some(old_time);
+        remote.tags = vec![make_tag(shared_id, "remote-older")];
+
+        let merged = ProjectSnapshot::merge(local, remote);
+        assert_eq!(merged.tags.len(), 1);
+        assert_eq!(merged.tags[0].name, "local-newer");
+    }
+
+    #[test]
+    fn merge_conflict_older_local_loses() {
+        let old_time = DateTime::from_timestamp(1000, 0).unwrap();
+        let new_time = DateTime::from_timestamp(2000, 0).unwrap();
+        let shared_id = Uuid::new_v4();
+
+        let mut local = ProjectSnapshot::default();
+        local.exported_at = Some(old_time);
+        local.tags = vec![make_tag(shared_id, "local-older")];
+
+        let mut remote = ProjectSnapshot::default();
+        remote.exported_at = Some(new_time);
+        remote.tags = vec![make_tag(shared_id, "remote-newer")];
+
+        let merged = ProjectSnapshot::merge(local, remote);
+        assert_eq!(merged.tags.len(), 1);
+        assert_eq!(merged.tags[0].name, "remote-newer");
+    }
+
+    #[test]
+    fn merge_keeps_additions_from_both_sides_regardless_of_timestamp() {
+        let old_time = DateTime::from_timestamp(1000, 0).unwrap();
+        let new_time = DateTime::from_timestamp(2000, 0).unwrap();
+        let id_shared = Uuid::new_v4();
+        let id_local_only = Uuid::new_v4();
+        let id_remote_only = Uuid::new_v4();
+
+        let mut local = ProjectSnapshot::default();
+        local.exported_at = Some(old_time);
+        local.tags = vec![make_tag(id_shared, "shared-local"), make_tag(id_local_only, "local-only")];
+
+        let mut remote = ProjectSnapshot::default();
+        remote.exported_at = Some(new_time);
+        remote.tags = vec![make_tag(id_shared, "shared-remote"), make_tag(id_remote_only, "remote-only")];
+
+        let merged = ProjectSnapshot::merge(local, remote);
+        assert_eq!(merged.tags.len(), 3, "union of all three unique IDs");
+        assert!(merged.tags.iter().any(|t| t.name == "local-only"), "local-only addition kept");
+        assert!(merged.tags.iter().any(|t| t.name == "remote-only"), "remote-only addition kept");
+        // remote wins on conflict because remote exported_at is newer
+        assert!(merged.tags.iter().any(|t| t.name == "shared-remote"), "conflict resolved to newer remote");
     }
 }

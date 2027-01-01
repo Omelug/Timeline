@@ -282,6 +282,7 @@ pub(super) enum GitHubState {
         commit_result: Option<std::sync::Arc<std::sync::Mutex<Option<Result<String, String>>>>>,
         merge_pending: Option<std::sync::Arc<std::sync::Mutex<Option<Result<crate::github::MergeResult, String>>>>>,
         last_error: Option<String>,
+        conflict_url: Option<String>,
         // ── Native: local git clone ───────────────────────────────────────────
         #[cfg(not(target_arch = "wasm32"))]
         clone_path: std::path::PathBuf,
@@ -528,6 +529,11 @@ pub struct App {
     pub(super) gh_create_result: Option<std::sync::Arc<std::sync::Mutex<Option<Result<crate::github::RepoSummary, String>>>>>,
     pub(super) gh_setup_error: String,
     pub(super) gh_repo_search: String,
+    #[cfg(target_arch = "wasm32")]
+    pub(super) gh_pat_input: String,
+    pub(super) gh_branch_input: String,
+    pub(super) gh_pending_branch: Option<String>,
+    pub(super) gh_pending_merge: bool,
 }
 
 // Free function so canvas.rs can call with explicit field refs (avoids &mut self conflict
@@ -743,12 +749,17 @@ impl App {
             gh_login_result: None,
             gh_repos: Vec::new(),
             gh_repos_result: None,
-            gh_setup_branch: String::from("main"),
+            gh_setup_branch: String::from("dev"),
             gh_new_repo_name: String::new(),
             gh_new_repo_private: false,
             gh_create_result: None,
             gh_setup_error: String::new(),
             gh_repo_search: String::new(),
+            #[cfg(target_arch = "wasm32")]
+            gh_pat_input: String::new(),
+            gh_branch_input: String::new(),
+            gh_pending_branch: None,
+            gh_pending_merge: false,
         }
     }
 
@@ -793,6 +804,7 @@ impl App {
                     commit_result: None,
                     merge_pending: None,
                     last_error: None,
+                    conflict_url: None,
                     clone_path,
                     needs_push: false,
                     pushing: false,
@@ -842,6 +854,7 @@ impl App {
                     commit_result: None,
                     merge_pending: None,
                     last_error: None,
+                    conflict_url: None,
                 };
             } else if !cfg.token.is_empty() {
                 app.gh_authed_token = cfg.token;
@@ -908,8 +921,12 @@ impl App {
                 self.reload();
                 let dv = self.data_version;
                 let clone_path = self.project_path.join(".timeline_git");
+                // Preserve token across project switch — it's per-user, not per-project
+                let saved_token = match &self.github_state {
+                    GitHubState::Connected { config, .. } => config.token.clone(),
+                    _ => self.gh_authed_token.clone(),
+                };
                 self.github_state = GitHubState::NeedsSetup;
-                self.gh_authed_token.clear();
                 if let Some(cfg) = crate::github::load_config(&self.project_path) {
                     if !cfg.owner.is_empty() && !cfg.repo.is_empty() {
                         self.github_state = GitHubState::Connected {
@@ -922,14 +939,17 @@ impl App {
                             commit_result: None,
                             merge_pending: None,
                             last_error: None,
+                            conflict_url: None,
                             clone_path,
                             needs_push: false,
                             pushing: false,
                             push_result: None,
                         };
-                    } else if !cfg.token.is_empty() {
-                        self.gh_authed_token = cfg.token;
+                    } else {
+                        self.gh_authed_token = if cfg.token.is_empty() { saved_token } else { cfg.token };
                     }
+                } else {
+                    self.gh_authed_token = saved_token;
                 }
             }
             Err(e) => eprintln!("Failed to open project: {e}"),
@@ -1880,6 +1900,7 @@ impl eframe::App for App {
         self.top_bar(ctx);
         self.profiler.record("top_bar", t.elapsed());
 
+        self.github_bottom_bar(ctx);
         self.github_setup_panel(ctx);
 
         #[cfg(not(target_arch = "wasm32"))]

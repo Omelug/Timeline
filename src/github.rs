@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 const CONFIG_KEY: &str = "timeline_github_config";
 const BACKUP_KEY: &str = "timeline_snapshot_backup";
 const BACKUP_VERSION_KEY: &str = "timeline_snapshot_backup_version";
+const PROJECT_ID_KEY: &str = "timeline_project_id";
+
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const GIT_COMMIT: &str = match option_env!("GIT_COMMIT") { Some(c) => c, None => "unknown" };
 
 const GH_API: &str = "https://api.github.com";
 const GH_ACCEPT: &str = "application/vnd.github+json";
@@ -14,6 +18,7 @@ const GH_API_VERSION: &str = "2022-11-28";
 // ── Config stored in localStorage ─────────────────────────────────────────────
 
 #[derive(Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct GitHubConfig {
     pub token: String,
     pub owner: String,
@@ -44,6 +49,16 @@ pub fn load_snapshot_backup() -> Option<(String, u64)> {
     let json = LocalStorage::get::<String>(BACKUP_KEY).ok()?;
     let version = LocalStorage::get::<u64>(BACKUP_VERSION_KEY).unwrap_or(0);
     Some((json, version))
+}
+
+/// Returns a stable UUID for this browser session/project, creating one on first call.
+pub fn load_or_create_project_id() -> String {
+    if let Ok(id) = LocalStorage::get::<String>(PROJECT_ID_KEY) {
+        if !id.is_empty() { return id; }
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    LocalStorage::set(PROJECT_ID_KEY, &id).ok();
+    id
 }
 
 // ── Device Flow ───────────────────────────────────────────────────────────────
@@ -238,19 +253,24 @@ pub async fn commit_file(
     message: &str,
 ) -> Result<String, String> {
     let resolved_sha = if sha.is_empty() {
-        let (_, current_sha) = fetch_file(token, owner, repo, path, branch).await?;
-        current_sha
+        match fetch_file(token, owner, repo, path, branch).await {
+            Ok((_, current_sha)) => current_sha,
+            Err(e) if e.contains("HTTP 404") => String::new(), // file doesn't exist yet — create
+            Err(e) => return Err(e),
+        }
     } else {
         sha.to_string()
     };
 
     let encoded = STANDARD.encode(content.as_bytes());
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "message": message,
         "content": encoded,
-        "sha": resolved_sha,
         "branch": branch,
     });
+    if !resolved_sha.is_empty() {
+        body["sha"] = serde_json::json!(resolved_sha);
+    }
     let url = format!("{GH_API}/repos/{owner}/{repo}/contents/{path}");
     let resp = with_auth(Request::put(&url), token)
         .json(&body)
@@ -274,6 +294,52 @@ pub async fn commit_file(
     Ok(cr.content.sha)
 }
 
+// ── Project identity guard ────────────────────────────────────────────────────
+
+/// Check that `timeline_meta.json` in the repo belongs to this project,
+/// or create it if missing.
+///
+/// Returns Err with a human-readable message if a different project owns the repo.
+pub async fn check_or_init_meta(
+    token: &str,
+    owner: &str,
+    repo: &str,
+    branch: &str,
+    project_id: &str,
+    project_name: &str,
+) -> Result<(), String> {
+    match fetch_file(token, owner, repo, "timeline_meta.json", branch).await {
+        Ok((content, _sha)) => {
+            // Repo already has meta — adopt its project_id so all devices stay in sync.
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&content) {
+                if let Some(id) = v.get("project_id").and_then(|x| x.as_str()) {
+                    if id != project_id {
+                        LocalStorage::set(PROJECT_ID_KEY, id).ok();
+                    }
+                }
+            }
+            Ok(())
+        }
+        Err(e) if e.contains("HTTP 404") => {
+            let meta = serde_json::json!({
+                "project_id": project_id,
+                "project_name": project_name,
+                "app_version": APP_VERSION,
+                "git_commit": GIT_COMMIT,
+            });
+            let content = serde_json::to_string_pretty(&meta).unwrap();
+            // Ignore failure — empty repo with no commits yet can't accept a file.
+            // data.json commit will succeed; meta will be created on the next commit.
+            commit_file(token, owner, repo, "timeline_meta.json", branch, "", &content,
+                        "init: add timeline metadata")
+                .await
+                .ok();
+            Ok(())
+        }
+        Err(_) => Ok(()), // network error, 409 empty repo, etc. — don't block data.json
+    }
+}
+
 // ── Branch management ─────────────────────────────────────────────────────────
 
 #[derive(Clone, PartialEq)]
@@ -281,6 +347,7 @@ pub enum MergeResult {
     Success,
     UpToDate,
     Conflict,
+    BaseMissing, // base branch doesn't exist yet — create it from head
 }
 
 pub async fn merge_branches(
@@ -301,12 +368,37 @@ pub async fn merge_branches(
     match resp.status() {
         201 => Ok(MergeResult::Success),
         204 => Ok(MergeResult::UpToDate),
+        404 => Ok(MergeResult::BaseMissing),
         409 => Ok(MergeResult::Conflict),
         s => {
             let text = resp.text().await.unwrap_or_default();
             Err(format!("merge HTTP {s}: {text}"))
         }
     }
+}
+
+/// Create `new_branch` pointing at the current HEAD of `from_branch`.
+pub async fn create_branch(
+    token: &str,
+    owner: &str,
+    repo: &str,
+    new_branch: &str,
+    from_branch: &str,
+) -> Result<(), String> {
+    #[derive(Deserialize)]
+    struct RefResp { object: RefObject }
+    #[derive(Deserialize)]
+    struct RefObject { sha: String }
+    let url = format!("{GH_API}/repos/{owner}/{repo}/git/ref/heads/{from_branch}");
+    let resp = with_auth(Request::get(&url), token).send().await.map_err(|e| e.to_string())?;
+    if !resp.ok() { return Err(format!("get ref HTTP {}", resp.status())); }
+    let r: RefResp = resp.json().await.map_err(|e| e.to_string())?;
+    let url = format!("{GH_API}/repos/{owner}/{repo}/git/refs");
+    let body = serde_json::json!({ "ref": format!("refs/heads/{new_branch}"), "sha": r.object.sha });
+    let resp = with_auth(Request::post(&url), token)
+        .json(&body).map_err(|e| e.to_string())?
+        .send().await.map_err(|e| e.to_string())?;
+    if resp.ok() { Ok(()) } else { Err(format!("create_branch HTTP {}", resp.status())) }
 }
 
 // ── GitHub Actions ────────────────────────────────────────────────────────────

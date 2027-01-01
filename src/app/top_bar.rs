@@ -69,10 +69,8 @@ impl App {
                     {
                         self.show_settings = !self.show_settings;
                     }
-                    ui.hyperlink_to("⌥ src", "https://github.com/Omelug/Timeline")
+                    ui.hyperlink_to("⎇", "https://github.com/Omelug/Timeline")
                         .on_hover_text("Source code on GitHub");
-                    ui.separator();
-                    self.github_status_bar(ui);
                 });
             });
         });

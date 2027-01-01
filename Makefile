@@ -1,5 +1,7 @@
 .PHONY: build run test clippy fmt gui-test gui-test-failed github_page
 
+GIT_COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+
 -include .env
 export
 
@@ -108,8 +110,8 @@ github_page:
 		'      }' \
 		'    </style>' \
 		'    <script type="module">' \
-		"      import init from '$${public_url}timeline.js';" \
-		'      init();' \
+		"      import init from '$${public_url}timeline.js?v=$(GIT_COMMIT)';" \
+		"      init('$${public_url}timeline_bg.wasm?v=$(GIT_COMMIT)');" \
 		'    </script>' \
 		'  </head>' \
 		'  <body>' \
@@ -122,7 +124,7 @@ github_page:
 		_token=$$(gh auth token 2>/dev/null); \
 		if [ -n "$$_token" ]; then \
 			_branch=$${BRANCH:-main}; \
-			printf '{"token":"%s","owner":"%s","repo":"%s","dev_branch":"%s","auto_deploy":false,"workflow_id":""}' \
+			printf '{"token":"%s","owner":"%s","repo":"%s","dev_branch":"%s","workflow_id":""}' \
 				"$$_token" "$(OWNER)" "$(REPO)" "$$_branch" \
 				> "$(WEB_DIST)/github_config.json"; \
 			echo "GitHub config written (token from gh auth, branch: $$_branch)."; \

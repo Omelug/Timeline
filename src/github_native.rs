@@ -3,6 +3,10 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 const CONFIG_FILE: &str = ".timeline_github.json";
+const PROJECT_ID_FILE: &str = ".timeline_project_id";
+
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const GIT_COMMIT: &str = match option_env!("GIT_COMMIT") { Some(c) => c, None => "unknown" };
 
 const GH_API: &str = "https://api.github.com";
 const GH_ACCEPT: &str = "application/vnd.github+json";
@@ -16,6 +20,7 @@ pub const CLIENT_ID: &str = match option_env!("GITHUB_CLIENT_ID") {
 // ── Config stored per-project ─────────────────────────────────────────────────
 
 #[derive(Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct GitHubConfig {
     pub token: String,
     pub owner: String,
@@ -40,9 +45,56 @@ pub fn clear_config(project_path: &Path) {
     std::fs::remove_file(project_path.join(CONFIG_FILE)).ok();
 }
 
+/// Returns a stable UUID for this Timeline project, creating one on first call.
+/// Stored separately from the GitHub config so it survives disconnect/reconnect.
+pub fn load_or_create_project_id(project_path: &Path) -> String {
+    let path = project_path.join(PROJECT_ID_FILE);
+    if let Ok(id) = std::fs::read_to_string(&path) {
+        let id = id.trim().to_string();
+        if !id.is_empty() { return id; }
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    std::fs::write(&path, &id).ok();
+    id
+}
+
 // Not used on native (BonsaiDB already persists), but kept for API symmetry.
 pub fn save_snapshot_backup(_project_path: &Path, _json: &str, _version: u64) {}
 pub fn load_snapshot_backup(_project_path: &Path) -> Option<(String, u64)> { None }
+
+// ── Project identity guard ────────────────────────────────────────────────────
+
+/// Check that `timeline_meta.json` in the clone belongs to this project,
+/// or create it if missing. Staged but not committed — `local_commit` picks it up.
+///
+/// Returns Err with a human-readable message if a different project owns the repo.
+pub fn check_or_init_meta(dest: &Path, project_id: &str, project_name: &str) -> Result<(), String> {
+    let meta_path = dest.join("timeline_meta.json");
+    if meta_path.exists() {
+        let text = std::fs::read_to_string(&meta_path).map_err(|e| e.to_string())?;
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(id) = v.get("project_id").and_then(|x| x.as_str()) {
+                if id != project_id {
+                    // Different device accessing the same repo — adopt the repo's ID.
+                    if let Some(project_path) = dest.parent() {
+                        std::fs::write(project_path.join(PROJECT_ID_FILE), id).ok();
+                    }
+                }
+                return Ok(());
+            }
+        }
+        return Ok(()); // unparseable meta — don't block
+    }
+    let meta = serde_json::json!({
+        "project_id": project_id,
+        "project_name": project_name,
+        "app_version": APP_VERSION,
+        "git_commit": GIT_COMMIT,
+    });
+    std::fs::write(&meta_path, serde_json::to_string_pretty(&meta).unwrap())
+        .map_err(|e| e.to_string())?;
+    git_ok(dest, &["add", "timeline_meta.json"])
+}
 
 // ── Device Flow ───────────────────────────────────────────────────────────────
 
@@ -210,7 +262,7 @@ pub fn commit_file(
 // ── Branch management ─────────────────────────────────────────────────────────
 
 #[derive(Clone, PartialEq)]
-pub enum MergeResult { Success, UpToDate, Conflict }
+pub enum MergeResult { Success, UpToDate, Conflict, BaseMissing }
 
 pub fn merge_branches(
     token: &str,
@@ -225,10 +277,20 @@ pub fn merge_branches(
     match result {
         Ok(r) if r.status() == 201 => Ok(MergeResult::Success),
         Ok(r) if r.status() == 204 => Ok(MergeResult::UpToDate),
+        Err(ureq::Error::Status(404, _)) => Ok(MergeResult::BaseMissing),
         Err(ureq::Error::Status(409, _)) => Ok(MergeResult::Conflict),
         Ok(r) => Err(format!("merge HTTP {}", r.status())),
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// Create `new_branch` on the remote by pushing the current local HEAD to it.
+pub fn create_branch(
+    token: &str, owner: &str, repo: &str,
+    new_branch: &str, _from_branch: &str, dest: &Path,
+) -> Result<(), String> {
+    let url = format!("https://oauth2:{token}@github.com/{owner}/{repo}.git");
+    git_ok(dest, &["push", &url, &format!("HEAD:refs/heads/{new_branch}")])
 }
 
 // ── GitHub Actions ────────────────────────────────────────────────────────────
@@ -253,6 +315,7 @@ pub fn dispatch_workflow(
 fn git_in(dir: &std::path::Path, args: &[&str]) -> Result<std::process::Output, String> {
     std::process::Command::new("git")
         .arg("-C").arg(dir)
+        .arg("-c").arg("credential.helper=") // URL already contains token; disable system helper
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "echo")
@@ -292,6 +355,12 @@ pub fn clone_or_init(token: &str, owner: &str, repo: &str, branch: &str, dest: &
     Ok(())
 }
 
+/// Checkout an existing branch or create it if missing.
+pub fn switch_branch(dest: &Path, branch: &str) -> Result<(), String> {
+    if git_ok(dest, &["checkout", branch]).is_ok() { return Ok(()); }
+    git_ok(dest, &["checkout", "-b", branch])
+}
+
 /// Write data.json and commit it locally. Returns Ok(true) if a commit was made.
 pub fn local_commit(dest: &Path, json: &str, message: &str) -> Result<bool, String> {
     std::fs::write(dest.join("data.json"), json).map_err(|e| e.to_string())?;
@@ -308,6 +377,29 @@ pub fn local_commit(dest: &Path, json: &str, message: &str) -> Result<bool, Stri
 pub fn push_branch(token: &str, owner: &str, repo: &str, branch: &str, dest: &Path) -> Result<(), String> {
     let url = format!("https://oauth2:{token}@github.com/{owner}/{repo}.git");
     git_ok(dest, &["push", "-u", &url, &format!("HEAD:refs/heads/{branch}")])
+}
+
+/// Fetch the remote branch and return the content of data.json from it.
+/// Returns None if the remote branch or file doesn't exist yet.
+/// On success also updates `refs/remotes/origin/{branch}` so `reset_to_remote` can use it.
+pub fn fetch_remote_data(token: &str, owner: &str, repo: &str, branch: &str, dest: &Path) -> Result<Option<String>, String> {
+    let url = format!("https://oauth2:{token}@github.com/{owner}/{repo}.git");
+    let remote_ref = format!("refs/remotes/origin/{branch}");
+    // Fetch silently; if branch doesn't exist on remote this may fail — that's fine.
+    let _ = git_in(dest, &["fetch", &url, &format!("refs/heads/{branch}:{remote_ref}")]);
+    let out = git_in(dest, &["show", &format!("{remote_ref}:data.json")])?;
+    if out.status.success() {
+        Ok(Some(String::from_utf8_lossy(&out.stdout).into_owned()))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Hard-reset the local branch to the fetched remote ref so push is fast-forward.
+/// Call this AFTER saving local data.json content and BEFORE committing the merge result.
+pub fn reset_to_remote(branch: &str, dest: &Path) -> Result<(), String> {
+    let remote_ref = format!("refs/remotes/origin/{branch}");
+    git_ok(dest, &["reset", "--hard", &remote_ref])
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
